@@ -120,6 +120,7 @@ public final class KyberController {
         }
         timingNotice = []
         silentSeconds = 0
+        raiseLowHardwareVolumes()
         pushConfig(immediately: true)
         engine.setMasterMuted(muteAll)
         engine.setRunning(true)
@@ -248,6 +249,13 @@ public final class KyberController {
         volumes.setHardwareVolume(uid: uid, to: KyberController.raisedHardwareVolume)
         log?.log("\(device(for: side)?.name ?? uid) macOS volume raised to \(Int(KyberController.raisedHardwareVolume * 100))%")
         refreshHardwareVolumes()
+    }
+
+    /// On play, turns up any chosen speaker left low or muted in macOS, so kyber.'s slider is what
+    /// sets the level. Later changes the user makes are left alone and only flagged in the strip.
+    private func raiseLowHardwareVolumes() {
+        refreshHardwareVolumes()
+        for side in Side.allCases where lowHardwareVolume[side] != nil { raiseHardwareVolume(side) }
     }
 
     /// Re-reads each chosen speaker's macOS volume. Runs every second, since the user can change it elsewhere.

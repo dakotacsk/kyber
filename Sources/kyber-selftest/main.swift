@@ -336,6 +336,25 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
         check(c.lowHardwareVolume[.a] == nil, "disconnected speaker not flagged")
     }
 
+    test("play raises speakers left low in macOS, then leaves them alone") {
+        let engine = FakeEngine(devices: [jbl, bose, mac])
+        let volumes = FakeVolumes()
+        volumes.levels = ["jbl": 0.08, "bose": 0, "mac": 0.1]
+        let store = SettingsStore(defaults: UserDefaults(suiteName: "kyber.selftest.\(UUID().uuidString)")!)
+        let c = KyberController(engine: engine, store: store, log: nil, probe: FakeProbe(), volumes: volumes,
+                                runsTimers: false)
+        try c.assign("jbl", to: .a)
+        try c.assign("bose", to: .b)
+        try c.start()
+        check(volumes.levels["jbl"] == 0.5 && volumes.levels["bose"] == 0.5, "both raised to 50%")
+        check(volumes.levels["mac"] == 0.1, "unchosen speaker untouched")
+        check(c.lowHardwareVolume.isEmpty, "no warning after raise")
+        volumes.levels["jbl"] = 0.05
+        c.tick()
+        check(volumes.levels["jbl"] == 0.05, "user's later change kept")
+        check(c.lowHardwareVolume[.a] == 0.05, "and flagged")
+    }
+
     test("swapping a speaker keeps each device's own memory") {
         let (c, _) = readyController()
         c.setVolume(0.8, side: .b)
