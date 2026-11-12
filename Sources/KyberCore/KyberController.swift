@@ -9,6 +9,10 @@ import Observation
 public final class KyberController {
     public static let testDuration = 30          // FR-18
     public static let silenceSecondsForPermission = 3   // FR-24
+    /// Below this the speaker's own macOS volume is flagged in its strip.
+    public static let lowHardwareVolume = 0.25
+    /// What "raise" sets the speaker's macOS volume to.
+    public static let raisedHardwareVolume = 0.5
 
     public private(set) var state: RoutingState = .stopped(nil)
     public private(set) var outputs: [OutputDevice] = []
@@ -16,11 +20,14 @@ public final class KyberController {
     public private(set) var muteAll = false
     public private(set) var timingNotice: Set<Side> = []
     public private(set) var testSecondsLeft: Int?
+    /// Sides whose speaker is turned down (or muted) in macOS itself, with its volume 0...1.
+    public private(set) var lowHardwareVolume: [Side: Double] = [:]
 
     @ObservationIgnored private let engine: EngineDriving
     @ObservationIgnored private let store: SettingsStore
     @ObservationIgnored private let log: DiagnosticsLog?
     @ObservationIgnored private let probe: ProcessProbing
+    @ObservationIgnored private let volumes: DeviceVolumeControlling?
     @ObservationIgnored private var testOnlySession = false
     @ObservationIgnored private var silentSeconds = 0
     @ObservationIgnored private var timer: Timer?
@@ -29,11 +36,12 @@ public final class KyberController {
     @ObservationIgnored private var lastUnderruns: UInt64 = 0
 
     public init(engine: EngineDriving, store: SettingsStore, log: DiagnosticsLog?,
-                probe: ProcessProbing, runsTimers: Bool = true) {
+                probe: ProcessProbing, volumes: DeviceVolumeControlling? = nil, runsTimers: Bool = true) {
         self.engine = engine
         self.store = store
         self.log = log
         self.probe = probe
+        self.volumes = volumes
         self.settings = store.load()
         self.outputs = engine.outputDevices
         engine.onChange = { [weak self] in self?.engineChanged() }
@@ -41,6 +49,7 @@ public final class KyberController {
         engine.onEvent = { [weak self] message in self?.log?.log("engine: \(message)") }
         refreshNames()
         pushConfig()
+        refreshHardwareVolumes()
         log?.log("launched, stopped (FR-27); \(outputs.count) outputs")
         if runsTimers {
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -93,6 +102,7 @@ public final class KyberController {
         log?.log("speaker \(side.letter) -> \(uid.flatMap { u in outputs.first { $0.uid == u }?.name } ?? "none")")
         persist()
         pushConfig()
+        refreshHardwareVolumes()
         updateRoutingState()
     }
 
@@ -232,10 +242,31 @@ public final class KyberController {
 
     public func dismissTimingNotice(_ side: Side) { timingNotice.remove(side) }
 
+    /// Turns the speaker up in macOS (and unmutes it) so kyber.'s slider has room to work.
+    public func raiseHardwareVolume(_ side: Side) {
+        guard let volumes, let uid = settings.uid(for: side), isAlive(side) else { return }
+        volumes.setHardwareVolume(uid: uid, to: KyberController.raisedHardwareVolume)
+        log?.log("\(device(for: side)?.name ?? uid) macOS volume raised to \(Int(KyberController.raisedHardwareVolume * 100))%")
+        refreshHardwareVolumes()
+    }
+
+    /// Re-reads each chosen speaker's macOS volume. Runs every second, since the user can change it elsewhere.
+    public func refreshHardwareVolumes() {
+        guard let volumes else { return }
+        var low: [Side: Double] = [:]
+        for side in Side.allCases {
+            guard let uid = settings.uid(for: side), isAlive(side),
+                  let v = volumes.hardwareVolume(uid: uid), v < KyberController.lowHardwareVolume else { continue }
+            low[side] = v
+        }
+        if low != lowHardwareVolume { lowHardwareVolume = low }
+    }
+
     // MARK: - Lifecycle
 
     /// Called once a second.
     public func tick() {
+        refreshHardwareVolumes()
         if let left = testSecondsLeft {
             if left <= 1 { stopTest() } else { testSecondsLeft = left - 1; updateRoutingState() }
         }
@@ -356,6 +387,7 @@ public final class KyberController {
         }
         refreshNames()
         pushConfig(immediately: true)   // newly registered devices get their profile
+        refreshHardwareVolumes()
         updateRoutingState()
     }
 

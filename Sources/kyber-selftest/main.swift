@@ -50,6 +50,12 @@ import SyncForgeCore
     func otherProcessIsPlaying() -> Bool { othersPlaying }
 }
 
+@MainActor final class FakeVolumes: DeviceVolumeControlling {
+    var levels: [String: Double] = [:]
+    func hardwareVolume(uid: String) -> Double? { levels[uid] }
+    func setHardwareVolume(uid: String, to volume: Double) { levels[uid] = volume }
+}
+
 var failures = 0
 var passes = 0
 func check(_ condition: @autoclosure () -> Bool, _ message: String, file: String = #fileID, line: Int = #line) {
@@ -304,6 +310,30 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
         let clean = s.sanitized()
         check(clean.outputB == nil, "duplicate removed")
         check(clean.devices["x"]?.volume == 1 && clean.devices["x"]?.delayMs == 1000, "clamped")
+    }
+
+    test("speaker turned down in macOS is flagged and can be raised") {
+        let engine = FakeEngine(devices: [jbl, bose, mac])
+        let volumes = FakeVolumes()
+        volumes.levels = ["jbl": 0.08, "bose": 0.9, "mac": 0]
+        let store = SettingsStore(defaults: UserDefaults(suiteName: "kyber.selftest.\(UUID().uuidString)")!)
+        let c = KyberController(engine: engine, store: store, log: nil, probe: FakeProbe(), volumes: volumes,
+                                runsTimers: false)
+        check(c.lowHardwareVolume.isEmpty, "nothing flagged before a speaker is chosen")
+        try c.assign("jbl", to: .a)
+        try c.assign("bose", to: .b)
+        check(c.lowHardwareVolume == [.a: 0.08], "only a is low, got \(c.lowHardwareVolume)")
+        c.raiseHardwareVolume(.a)
+        check(volumes.levels["jbl"] == KyberController.raisedHardwareVolume, "raised to 50%")
+        check(c.lowHardwareVolume.isEmpty, "flag cleared")
+        try c.assign("mac", to: .b)
+        check(c.lowHardwareVolume[.b] == 0, "muted speaker flagged as 0")
+        volumes.levels["mac"] = 0.6
+        c.tick()
+        check(c.lowHardwareVolume.isEmpty, "change made elsewhere picked up on tick")
+        volumes.levels["jbl"] = 0.1
+        engine.setAlive("jbl", false)
+        check(c.lowHardwareVolume[.a] == nil, "disconnected speaker not flagged")
     }
 
     test("swapping a speaker keeps each device's own memory") {

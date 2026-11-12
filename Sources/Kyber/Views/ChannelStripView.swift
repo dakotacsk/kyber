@@ -25,11 +25,8 @@ struct ChannelStripView: View {
             VStack(alignment: .leading, spacing: 8) {
                 headerRow
                 DevicePicker(side: side, controller: controller)
-                Text(statusLine)
-                    .font(Brand.text(12))
-                    .foregroundStyle(lamp.tone == .lost ? Brand.lostText : Brand.muted)
-                    .lineLimit(1)
-                    .frame(height: 16, alignment: .leading)
+                statusRow
+                    .frame(height: 20, alignment: .leading)
             }
             VStack(alignment: .leading, spacing: 12) {
                 faderRow
@@ -78,6 +75,36 @@ struct ChannelStripView: View {
             return (.live, "live", Brand.live, Brand.liveText)
         }
         return (.ready, "ready", Brand.dim, Brand.muted)
+    }
+
+    @ViewBuilder
+    private var statusRow: some View {
+        if usable, let level = controller.lowHardwareVolume[side] {
+            HStack(spacing: 6) {
+                Text(level == 0 ? "speaker muted" : "speaker at \(Int((level * 100).rounded()))%")
+                    .font(Brand.text(12, semibold: true))
+                    .foregroundStyle(Brand.checkText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Button { controller.raiseHardwareVolume(side) } label: {
+                    Text(level == 0 ? "unmute" : "raise")
+                        .font(Brand.text(11, semibold: true))
+                        .foregroundStyle(Brand.ink)
+                        .padding(.horizontal, 10)
+                        .frame(height: 20)
+                        .background(Capsule().fill(Brand.check.opacity(0.22)))
+                }
+                .buttonStyle(.plain)
+                .help("turn this speaker up in macOS to \(Int(KyberController.raisedHardwareVolume * 100))%")
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(level == 0 ? "speaker muted in macOS" : "speaker set low in macOS")
+        } else {
+            Text(statusLine)
+                .font(Brand.text(12))
+                .foregroundStyle(lamp.tone == .lost ? Brand.lostText : Brand.muted)
+                .lineLimit(1)
+        }
     }
 
     private var statusLine: String {

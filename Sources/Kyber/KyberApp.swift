@@ -28,7 +28,8 @@ struct KyberApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let log = DiagnosticsLog()
     lazy var controller = KyberController(engine: SyncForgeEngineAdapter(), store: SettingsStore(),
-                                          log: log, probe: SystemProcessProbe())
+                                          log: log, probe: SystemProcessProbe(),
+                                          volumes: SystemDeviceVolume())
 
     override init() {
         super.init()
