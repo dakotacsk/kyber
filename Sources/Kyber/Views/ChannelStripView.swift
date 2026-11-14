@@ -199,7 +199,7 @@ struct ChannelStripView: View {
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Brand.sand))
                 stepButton("+", by: 1)
             }
-            DelaySlider(value: delay, color: muted ? Brand.dim : accent) { controller.setDelay($0, side: side) }
+            DelaySlider(value: delay, color: muted ? Brand.dim : accent) { setDelayFromControl($0) }
                 .frame(height: 12)
                 .accessibilityElement()
                 .accessibilityLabel("speaker \(side.letter) delay")
@@ -215,7 +215,7 @@ struct ChannelStripView: View {
     }
 
     private func stepButton(_ title: String, by: Int) -> some View {
-        Button { controller.nudgeDelay(by, side: side) } label: {
+        Button { setDelayFromControl(delay + by) } label: {
             Text(title)
                 .font(Brand.text(16, semibold: true))
                 .frame(width: 32, height: 32)
@@ -224,6 +224,15 @@ struct ChannelStripView: View {
         .buttonStyle(.plain)
         .buttonRepeatBehavior(.enabled)
         .accessibilityLabel(by < 0 ? "decrease delay" : "increase delay")
+    }
+
+    /// Slider and − / + win over a half-typed value: the box shows the new delay and loses focus.
+    /// The text is set first so the focus-loss commit doesn't re-apply the old typed number.
+    private func setDelayFromControl(_ ms: Int) {
+        let clamped = min(max(ms, 0), DeviceMemory.maxDelayMs)
+        delayText = "\(clamped)"
+        delayFocused = false
+        controller.setDelay(clamped, side: side)
     }
 
     /// FR-13: typed digits commit on Return or focus loss; anything invalid snaps back.
