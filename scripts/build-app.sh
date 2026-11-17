@@ -62,14 +62,27 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAudioCaptureUsageDescription</key>
-  <string>kyber. plays what your Mac is playing on two speakers. Audio is never recorded or saved.</string>
+  <string>kyber. plays what your Mac is playing on your speakers. Audio is never recorded or saved.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>kyber. listens for a short chirp from each speaker to line up their timing. Nothing is recorded or saved.</string>
 </dict>
 </plist>
 PLIST
 
 IDENTITY="${KYBER_SIGN_IDENTITY:--}"
 echo "› signing ($([[ $IDENTITY == "-" ]] && echo "ad hoc" || echo "$IDENTITY"))"
-codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$APP"
+# Hardened runtime blocks the microphone unless the app claims audio input (mic sync).
+ENTITLEMENTS="$(mktemp -d)/kyber.entitlements"
+cat > "$ENTITLEMENTS" <<ENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.audio-input</key><true/>
+</dict>
+</plist>
+ENT
+codesign --force --options runtime --timestamp=none --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 
 echo "✓ $APP ($(du -sh "$APP" | cut -f1))"

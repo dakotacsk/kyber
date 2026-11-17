@@ -37,6 +37,29 @@ import SyncForgeCore
     func stopClicks() { clickTargets = nil }
     func shutdown() { isRunning = false }
 
+    // Sync: a millisecond clock the tests move by hand, recorded clicks, a scripted mic.
+    var now: UInt64 = 1_000_000
+    private(set) var programMuted = false
+    private(set) var scheduledClicks: [(uid: String, click: ScheduledClick)] = []
+    var micResult: MicMeasurement?
+    private(set) var micCancelled = false
+
+    func scheduleClick(uid: String, after seconds: Double, gain: Float) -> ScheduledClick? {
+        guard activeOutputUIDs.contains(uid) else { return nil }
+        let click = ScheduledClick(host: now + UInt64(seconds * 1000), outputDelayMs: 45 + Double(applied[uid]?.delayMs ?? 0))
+        scheduledClicks.append((uid, click))
+        return click
+    }
+    func setProgramMuted(_ muted: Bool) { programMuted = muted }
+    func hostNow() -> UInt64 { now }
+    func milliseconds(from: UInt64, to: UInt64) -> Double { Double(Int64(bitPattern: to &- from)) }
+    func measureWithMicrophone(uids: [String], progress: @escaping (String) -> Void,
+                               completion: @escaping (MicMeasurement) -> Void) {
+        progress("measuring")
+        if let micResult { completion(micResult) }
+    }
+    func cancelMicrophoneMeasurement() { micCancelled = true }
+
     func setAlive(_ uid: String, _ alive: Bool) {
         if let i = outputDevices.firstIndex(where: { $0.uid == uid }) { outputDevices[i].isAlive = alive }
         onChange?()
@@ -94,7 +117,7 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
         let (c, _) = readyController()
         do { try c.assign("jbl", to: .b); check(false, "expected sameDevice") }
         catch { check(error as? KyberError == .sameDevice, "sameDevice error") }
-        check(c.settings.outputB == "bose", "b unchanged")
+        check(c.settings.uid(for: .b) == "bose", "b unchanged")
     }
 
     test("FR-10 new device defaults to 25 % and v² taper gives -24 dB") {
@@ -211,7 +234,7 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
         let (c, engine) = readyController()
         try c.start()
         engine.setAlive("bose", false)
-        check(c.state == .degraded(lost: .b), "degraded b: \(c.state)")
+        check(c.state == .degraded(lost: [.b]), "degraded b: \(c.state)")
         check(engine.isRunning, "still routing")
     }
 
@@ -221,7 +244,7 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
         c.startTest()
         engine.setAlive("jbl", false)
         check(c.testSecondsLeft == nil, "test ended")
-        check(c.state == .degraded(lost: .a), "degraded a")
+        check(c.state == .degraded(lost: [.a]), "degraded a")
     }
 
     test("FR-21 returning speaker shows check timing until dismissed") {
@@ -241,9 +264,9 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
         try c.start()
         engine.setAlive("jbl", false)
         engine.setAlive("bose", false)
-        check(c.state == .stopped(.bothLost), "stopped bothLost: \(c.state)")
+        check(c.state == .stopped(.allLost), "stopped allLost: \(c.state)")
         check(!engine.isRunning, "capture released")
-        check(c.settings.outputA == "jbl" && c.settings.outputB == "bose", "selections kept")
+        check(c.settings.slots == ["jbl", "bose"], "selections kept")
     }
 
     test("FR-22 capture failure stops") {
@@ -295,7 +318,7 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
         store.saveNow()
         let engine2 = FakeEngine(devices: [jbl, bose])
         let (c2, _, _) = makeController(engine2, suite: suite)
-        check(c2.settings.outputA == "jbl" && c2.settings.outputB == "bose", "devices restored")
+        check(c2.settings.slots == ["jbl", "bose"], "devices restored")
         check(c2.memory(for: .a)?.volume == 0.6, "volume restored")
         check(c2.memory(for: .b)?.delayMs == 140, "delay restored")
         check(c2.settings.channelMode == .mono, "mode restored")
@@ -304,11 +327,13 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
 
     test("settings sanitize bad stored values") {
         var s = KyberSettings()
-        s.outputA = "x"; s.outputB = "x"
+        s.slots = ["x", "x", "y", "z", "w", "v"]
         var m = DeviceMemory(lastKnownName: "X"); m.volume = 4; m.delayMs = 99999
         s.devices["x"] = m
         let clean = s.sanitized()
-        check(clean.outputB == nil, "duplicate removed")
+        check(clean.slots == ["x", nil, "y", "z"], "duplicate removed, at most 4: \(clean.slots)")
+        var short = KyberSettings(); short.slots = ["x"]
+        check(short.sanitized().slots.count == 2, "at least 2 slots")
         check(clean.devices["x"]?.volume == 1 && clean.devices["x"]?.delayMs == 1000, "clamped")
     }
 
@@ -353,6 +378,152 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
         c.tick()
         check(volumes.levels["jbl"] == 0.05, "user's later change kept")
         check(c.lowHardwareVolume[.a] == 0.05, "and flagged")
+    }
+
+    test("schema 1 settings migrate to slots") {
+        let old = #"{"schemaVersion":1,"outputA":"jbl","outputB":"bose","channelMode":"mono","devices":{}}"#
+        let s = try JSONDecoder().decode(KyberSettings.self, from: Data(old.utf8)).sanitized()
+        check(s.slots == ["jbl", "bose"], "slots from a/b: \(s.slots)")
+        check(s.channelMode == .mono && s.schemaVersion == 2, "mode kept, schema bumped")
+        let round = try JSONDecoder().decode(KyberSettings.self, from: JSONEncoder().encode(s))
+        check(round == s, "round trip")
+    }
+
+    test("add and remove speakers: 2 to 4 slots, letters shift up") {
+        let (c, engine) = readyController()
+        c.addSpeaker()
+        check(c.sides == [.a, .b, .c], "c added")
+        check(c.notReadyReason == "choose speaker c", "empty c blocks play: \(c.notReadyReason ?? "nil")")
+        try c.assign("mac", to: .c)
+        check(c.canStart, "ready with three")
+        do { try c.assign("jbl", to: .c); check(false, "expected sameDevice") }
+        catch { check(error as? KyberError == .sameDevice, "jbl already on a") }
+        c.addSpeaker(); c.addSpeaker()
+        check(c.sides.count == 4, "never more than four")
+        c.removeSpeaker(.d)
+        try c.start()
+        check(Set(engine.applied.keys) == ["jbl", "bose", "mac"], "three outputs routed")
+        c.removeSpeaker(.b)
+        check(c.settings.slots == ["jbl", "mac"], "c moved up to b: \(c.settings.slots)")
+        check(Set(engine.applied.keys) == ["jbl", "mac"], "bose released")
+        c.removeSpeaker(.b)
+        check(c.sides.count == 2, "never fewer than two")
+    }
+
+    test("FR-20 with three speakers, one lost keeps the others") {
+        let (c, engine) = readyController()
+        c.addSpeaker()
+        try c.assign("mac", to: .c)
+        try c.start()
+        engine.setAlive("mac", false)
+        check(c.state == .degraded(lost: [.c]), "c lost: \(c.state)")
+        engine.setAlive("jbl", false)
+        check(c.state == .degraded(lost: [.a, .c]), "a and c lost")
+        engine.setAlive("bose", false)
+        check(c.state == .stopped(.allLost), "all lost stops")
+    }
+
+    test("sync delays line everything up with the slowest device") {
+        let d = KyberSync.delays(latencies: [.a: 150, .b: 280, .c: 40])
+        check(d == [.a: 130, .b: 0, .c: 240], "delays: \(d)")
+        check(KyberSync.delays(latencies: [.a: 0, .b: 1500]) == [.a: 1000, .b: 0], "clamped to 1 s")
+    }
+
+    test("tap sync bookkeeping: window, misses, uneven taps") {
+        var t = TapSync(order: [.a, .b])
+        check(!t.record(lagMs: 40), "too early is a guess")
+        check(!t.record(lagMs: 2000), "too late is a miss")
+        for lag in [300.0, 310, 290, 305, 295, 300, 310, 300] { _ = t.record(lagMs: lag); t.clickDone() }
+        check(t.current == .b, "moves to b after 8 clicks")
+        for lag in [200.0, 600, 150, 700, 250, 650] { _ = t.record(lagMs: lag); t.clickDone() }
+        t.clickDone(); t.clickDone()
+        check(t.isFinished, "done")
+        let (lat, fail) = t.latencies()
+        check(lat[.a] == 300, "a median 300: \(lat)")
+        check(fail[.b] == "taps were uneven", "b too spread: \(fail)")
+        var few = TapSync(order: [.a])
+        for _ in 0..<8 { few.clickDone() }
+        check(few.latencies().failures[.a] == "only 0 of 8 taps", "no taps fails")
+    }
+
+    test("tap sync measures each device and sets delays") {
+        let (c, engine) = readyController()
+        c.addSpeaker()
+        try c.assign("mac", to: .c)
+        c.setDelay(500, side: .a)   // existing delays are subtracted, so they don't skew the result
+        c.flushPendingConfig()
+        var queue: [@MainActor () -> Void] = []
+        c.schedule = { _, work in queue.append(work) }
+        c.randomGap = { 1.5 }
+        c.startTapSync()
+        check(c.state == .syncing && engine.isRunning, "syncing in a temporary session: \(c.state)")
+        check(engine.programMuted, "program muted during sync")
+        let device = ["jbl": 150.0, "bose": 280.0, "mac": 40.0]   // true output latency per device
+        let reaction = [210.0, 190, 205, 200, 195, 220, 200, 185]
+        var clicks = 0
+        while c.isSyncing, clicks < 40 {
+            guard let (uid, click) = engine.scheduledClicks.last else { break }
+            let lag = click.outputDelayMs + device[uid]! + reaction[clicks % reaction.count]
+            engine.now = click.host + UInt64(lag)
+            c.tap()
+            clicks += 1
+            let pending = queue; queue = []
+            pending.forEach { $0() }
+        }
+        check(clicks == 24, "8 clicks on each of 3 devices: \(clicks)")
+        check(!c.isSyncing && c.syncFailure == nil, "finished: \(c.syncFailure ?? "")")
+        check(c.memory(for: .a)?.delayMs == 130 && c.memory(for: .b)?.delayMs == 0 && c.memory(for: .c)?.delayMs == 240,
+              "delays a 130 b 0 c 240: \(c.sides.map { c.memory(for: $0)?.delayMs ?? -1 })")
+        check(c.lastSync?.method == .tap, "marked synced by tap")
+        check(!engine.programMuted && !engine.isRunning && c.state == .stopped(nil), "session ended, audio back")
+        c.setDelay(131, side: .a)
+        check(c.lastSync == nil, "editing a delay drops the synced mark")
+    }
+
+    test("tap sync with no taps fails without touching delays") {
+        let (c, engine) = readyController()
+        c.setDelay(70, side: .b)
+        var queue: [@MainActor () -> Void] = []
+        c.schedule = { _, work in queue.append(work) }
+        c.randomGap = { 1.5 }
+        try c.start()
+        c.startTapSync()
+        var steps = 0
+        while c.isSyncing, steps < 40 {
+            let pending = queue; queue = []
+            pending.forEach { $0() }   // every click expires
+            steps += 1
+        }
+        check(engine.scheduledClicks.count == 16, "16 clicks played: \(engine.scheduledClicks.count)")
+        check(c.syncFailure == "a: only 0 of 8 taps · try again", "failure: \(c.syncFailure ?? "nil")")
+        check(c.memory(for: .b)?.delayMs == 70, "delay unchanged")
+        check(c.state == .playing && engine.isRunning, "already-playing session keeps playing")
+    }
+
+    test("speaker lost during sync ends it") {
+        let (c, engine) = readyController()
+        c.schedule = { _, _ in }
+        c.startTapSync()
+        engine.setAlive("bose", false)
+        check(!c.isSyncing, "sync ended")
+        check(c.syncFailure == "Bose SoundLink Flex dropped during sync", "reason: \(c.syncFailure ?? "nil")")
+        check(!engine.programMuted, "program unmuted")
+    }
+
+    test("mic sync applies measured latencies, or reports who wasn't heard") {
+        let (c, engine) = readyController()
+        engine.micResult = MicMeasurement(latencies: ["jbl": 210, "bose": 95])
+        c.startMicSync()
+        check(c.memory(for: .a)?.delayMs == 0 && c.memory(for: .b)?.delayMs == 115, "b waits 115 ms")
+        check(c.lastSync?.method == .mic && c.syncFailure == nil, "synced by mic")
+        check(!engine.isRunning, "temporary session ended")
+        engine.micResult = MicMeasurement(latencies: ["jbl": 210], failures: ["bose": "No test signal detected."])
+        c.startMicSync()
+        check(c.syncFailure == "mic couldn't hear b · try tap", "failure: \(c.syncFailure ?? "nil")")
+        check(c.memory(for: .b)?.delayMs == 115, "delays untouched")
+        engine.micResult = MicMeasurement(error: "Microphone access was denied.")
+        c.startMicSync()
+        check(c.syncFailure == "mic: microphone access was denied.", "permission: \(c.syncFailure ?? "nil")")
     }
 
     test("swapping a speaker keeps each device's own memory") {

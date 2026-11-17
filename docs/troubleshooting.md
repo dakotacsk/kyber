@@ -24,9 +24,24 @@ check the status says playing, and that neither speaker is the Mac's own output 
 
 ## Echo between the speakers
 
-Bluetooth speakers have different built-in delays. Press **test**, then raise **delay** on the speaker
-that clicks first until the clicks land together. Bluetooth latency can shift after a reconnect, which
-is why kyber. shows "check timing" when a speaker comes back.
+Bluetooth devices have different built-in delays. Press **sync**: **mic** for speakers, **tap** for
+anything else (hearing aids, earbuds) or when the mic can't hear a speaker. To fine-tune by ear, press
+**test** and raise **delay** on the device that clicks first.
+
+Tap sync tips: tap as soon as you hear each click, don't try to predict it, and make sure you can hear
+only the device being measured (its color and name are on the tap pad). "taps were uneven" means the
+taps were scattered; try again in a quieter spot.
+
+## Mic sync can't hear a device
+
+The Mac's microphone only hears sound in the room. Hearing aids, implant processors and earbuds play
+into the ear, so use tap sync for them. For a speaker, turn it up, point it at the Mac and keep the room
+quiet. If the microphone was denied, allow kyber. in Privacy & Security › Microphone.
+
+## "check timing" after a device comes back
+
+Bluetooth latency can shift after a reconnect, so a synced delay may no longer fit. Sync again, or check
+by ear with **test**.
 
 ## Brief dropouts
 

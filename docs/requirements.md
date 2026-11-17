@@ -1,18 +1,20 @@
 # kyber. requirements
 
-kyber. captures everything the Mac is playing and sends it to two Bluetooth speakers at the same time.
-Each speaker has its own volume, mute and delay, so you can balance levels and line up timing by ear.
+kyber. captures everything the Mac is playing and sends it to two, three or four Bluetooth devices at
+the same time. Each device has its own volume, mute and delay. A sync measures every device's latency,
+with the Mac's microphone for speakers or by tapping for hearing aids, and sets the delays.
 The first release targets one M2 MacBook Pro (8 GB, macOS 26.5.2). Use with cochlear implant processors
 is a later milestone.
 
 ## Goals
 
-- Play the same audio from two speakers that macOS lists as separate outputs.
+- Play the same audio from two to four outputs that macOS lists separately.
+- Line their timing up automatically, including devices a microphone can't hear.
 - Set volume, mute and delay on each speaker separately.
 - Keep playing on one speaker when the other drops, and recover cleanly when it returns.
 - Never leave the Mac silent or doubled after kyber. stops, crashes or the Mac sleeps.
 
-**Not in this release:** microphone calibration, automatic sync, EQ, calls, per-app routing, accounts,
+**Not in this release:** continuous (live) sync, EQ, calls, per-app routing, accounts,
 cloud features, launch at login, notarization and App Store distribution.
 
 ## Users
@@ -50,8 +52,9 @@ one output is one speaker to kyber.
 
 | ID | Requirement | Priority | Acceptance |
 |---|---|---|---|
+| FR-30 | Two to four slots (a–d). "+ speaker" adds one; "remove" in a slot's picker drops it and later slots move up a letter. | must | Three chosen devices all play; removing b turns c into b. |
 | FR-1 | List every connected audio output with its connection state and sample rate. | must | Picker matches macOS Sound settings within 2 s of a change. |
-| FR-2 | Assign one output to a and one to b. The same device can't be picked twice. | must | The device used by the other side shows its letter and can't be selected. |
+| FR-2 | Assign one output to each slot. The same device can't be picked twice. | must | The device used by the other side shows its letter and can't be selected. |
 | FR-3 | Show a remembered but disconnected device as "off" and keep the selection. | must | Turning a speaker off doesn't clear its slot. |
 | FR-4 | Link to macOS Bluetooth settings. Pairing happens there. | should | "bluetooth" opens System Settings › Bluetooth. |
 
@@ -59,7 +62,7 @@ one output is one speaker to kyber.
 
 | ID | Requirement | Priority | Acceptance |
 |---|---|---|---|
-| FR-5 | Play is enabled only when both slots hold distinct, connected devices. | must | With one slot empty, play is disabled. |
+| FR-5 | Play is enabled only when every slot holds a distinct, connected device. | must | With any slot empty, play is disabled. |
 | FR-6 | Capture all system playback except kyber.'s own audio and send it to both outputs. | must | Music and browser audio reach both speakers, with no feedback. |
 | FR-7 | Mute the Mac's normal output while routing, so audio isn't heard twice. | must | No sound from the default output while playing. |
 | FR-8 | Stop releases capture and restores normal playback at once. | must | Audio returns to the default output within 1 s. |
@@ -88,17 +91,30 @@ near silent at any kyber. setting. See [troubleshooting](troubleshooting.md#a-sp
 | FR-17 | The click passes through each speaker's volume, mute and delay. | must | A muted speaker stays silent during the test. |
 | FR-18 | The test stops after 30 s, on a second press, or on any interruption. | must | A countdown shows. Sleep or disconnect ends it. |
 
+### Sync
+
+| ID | Requirement | Priority | Acceptance |
+|---|---|---|---|
+| FR-31 | **Tap sync:** for each device in turn, play 8 clicks at random 1.3–2.6 s gaps; the listener taps (or presses space) on each. A tap counts 80 ms–1.5 s after the click leaves kyber. Each device's latency is the median tap lag minus the delay kyber. already applied. | must | Works for hearing aids and implant processors. |
+| FR-32 | Tap sync fails a device with fewer than 5 counted taps or taps spread more than 60 ms (median absolute deviation), and then changes no delays. | must | "a: only 3 of 8 taps · try again". |
+| FR-33 | **Mic sync:** the Mac's built-in microphone measures a chirp from each speaker (SyncForge calibration). If any device isn't heard, no delays change. | must | "mic couldn't hear b · try tap". |
+| FR-34 | A sync sets delays so every device lines up with the slowest one (it gets 0 ms). Results over 1000 ms are clamped. | must | Latencies 150/280/40 ms give delays 130/0/240 ms. |
+| FR-35 | System audio is muted while a sync runs. A sync started while stopped ends stopped. A disconnect, sleep, stop or cancel ends it without changing delays. | must | Music doesn't play over the clicks. |
+
+The tap result includes the listener's reaction time, but it's the same for every device, so it cancels
+out of the differences. With 8 taps the error is typically 10–15 ms.
+
 ### Status and recovery
 
 | ID | Requirement | Priority | Acceptance |
 |---|---|---|---|
 | FR-19 | Show state as stopped, playing, test, paused or no audio, with a colored lamp. | must | Window state matches the menu bar icon. |
-| FR-20 | If one speaker disconnects, keep playing on the other and mark the lost one. | must | Audio continues with no gap over 200 ms. |
+| FR-20 | If a device disconnects, keep playing on the rest and mark the lost ones. | must | Audio continues with no gap over 200 ms. |
 | FR-21 | When a lost speaker returns, fade it in over 2 s and show "check timing". | must | The notice stays until the user tests, edits delay or dismisses it. |
-| FR-22 | If both speakers drop or capture fails, stop and release capture. Don't pick replacements. | must | Normal playback resumes and selections are kept. |
+| FR-22 | If every device drops or capture fails, stop and release capture. Don't pick replacements. | must | Normal playback resumes and selections are kept. |
 | FR-23 | On sleep, stop. After wake, keep selections and wait for play. | must | Nothing plays after wake until play is pressed. |
 | FR-24 | Detect blocked System Audio Recording permission and show where to allow it. | must | "open settings" opens the right Privacy pane. |
-| FR-25 | Label timing as "manual sync". Never claim measured synchronization. | must | No UI text says "synced" or "aligned". |
+| FR-25 | Mark delays "synced · tap" or "synced · mic" only while they're the values a sync set. | must | Editing any delay removes the mark. |
 
 ### Settings and diagnostics
 
@@ -140,8 +156,13 @@ The window is 480 pt wide, has no Dock icon and opens from the menu bar. Closing
 | Permission needed | Capture blocked. | FR-24 |
 | After sleep | Mac woke from sleep. | FR-23 |
 | Menu bar | Always. | FR-12, 19, 28 |
+| Sync | Tap or mic sync running. | FR-31–35 |
 
-Design rules: a is cobalt (#3F5BFF) and b is orange (#FF5A1F) everywhere. Faders fill with halftone dots.
+The window is 480 pt wide with two slots and widens by one strip (218 pt + 12 pt gap) per extra slot.
+A sync covers the strips with a panel: a big tap pad in the device's color with progress dots, or a
+spinner and status for mic sync.
+
+Design rules: a is cobalt (#3F5BFF), b orange (#FF5A1F), c magenta (#D43D8C), d teal (#14897D) everywhere. Faders fill with halftone dots.
 Labels are lowercase and one or two words. Lamps: green live, amber check, red lost, grey ready.
 Type is Bricolage Grotesque (display) and Figtree (text) on cream (#FFF7EF).
 

@@ -26,10 +26,14 @@ enum Brand {
     static let checkBackground = Color(hex: 0xFFE9D2)
     static let errorBackground = Color(hex: 0xFDE4E0)
 
-    static func accent(_ side: Side) -> Color { side == .a ? cobalt : orange }
-    static func accentSoft(_ side: Side) -> Color { side == .a ? Color(hex: 0xE2E7FF) : Color(hex: 0xFFE3D6) }
-    static func onAccent(_ side: Side) -> Color { side == .a ? .white : ink }
-    static func accentNS(_ side: Side) -> NSColor { side == .a ? NSColor(hex: 0x3F5BFF) : NSColor(hex: 0xFF5A1F) }
+    /// a cobalt, b orange, c magenta, d teal.
+    private static let accentHex: [Side: UInt32] = [.a: 0x3F5BFF, .b: 0xFF5A1F, .c: 0xD43D8C, .d: 0x14897D]
+    private static let softHex: [Side: UInt32] = [.a: 0xE2E7FF, .b: 0xFFE3D6, .c: 0xFADDEB, .d: 0xD5EEEA]
+
+    static func accent(_ side: Side) -> Color { Color(hex: accentHex[side]!) }
+    static func accentSoft(_ side: Side) -> Color { Color(hex: softHex[side]!) }
+    static func onAccent(_ side: Side) -> Color { side == .b ? ink : .white }
+    static func accentNS(_ side: Side) -> NSColor { NSColor(hex: accentHex[side]!) }
 
     // MARK: Fonts
 

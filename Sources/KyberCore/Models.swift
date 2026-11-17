@@ -1,10 +1,11 @@
 import Foundation
 
-/// The two output slots. A is drawn in cobalt, B in orange.
-public enum Side: String, Codable, CaseIterable, Sendable {
-    case a, b
-    public var other: Side { self == .a ? .b : .a }
+/// Output slots, at most four. a is cobalt, b orange, c magenta, d teal.
+public enum Side: String, Codable, CaseIterable, Sendable, Comparable {
+    case a, b, c, d
     public var letter: String { rawValue }
+    public var index: Int { Side.allCases.firstIndex(of: self)! }
+    public static func < (l: Side, r: Side) -> Bool { l.index < r.index }
 }
 
 public enum ChannelChoice: String, Codable, CaseIterable, Sendable {
@@ -35,32 +36,73 @@ public struct DeviceMemory: Codable, Equatable, Sendable {
 
 /// Everything kyber. persists. Stored in UserDefaults under the app's bundle ID.
 public struct KyberSettings: Codable, Equatable, Sendable {
-    public static let currentSchema = 1
+    public static let currentSchema = 2
+    public static let minSlots = 2
+    public static let maxSlots = Side.allCases.count
 
     public var schemaVersion = KyberSettings.currentSchema
-    public var outputA: String?
-    public var outputB: String?
+    /// One entry per slot, a first. Always 2...4 entries; nil means no device chosen.
+    public var slots: [String?] = [nil, nil]
     public var channelMode: ChannelChoice = .stereo
     public var devices: [String: DeviceMemory] = [:]
 
     public init() {}
 
-    public func uid(for side: Side) -> String? { side == .a ? outputA : outputB }
+    /// The slots in use, in order.
+    public var sides: [Side] { Array(Side.allCases.prefix(slots.count)) }
+
+    public func uid(for side: Side) -> String? { side.index < slots.count ? slots[side.index] : nil }
 
     public mutating func setUID(_ uid: String?, for side: Side) {
-        if side == .a { outputA = uid } else { outputB = uid }
+        guard side.index < slots.count else { return }
+        slots[side.index] = uid
     }
+
+    public func side(of uid: String) -> Side? { sides.first { self.uid(for: $0) == uid } }
 
     public func memory(for side: Side) -> DeviceMemory? {
         uid(for: side).flatMap { devices[$0] }
     }
 
+    public var canAddSlot: Bool { slots.count < KyberSettings.maxSlots }
+    public var canRemoveSlot: Bool { slots.count > KyberSettings.minSlots }
+
     public func sanitized() -> KyberSettings {
         var s = self
         s.schemaVersion = KyberSettings.currentSchema
         s.devices = devices.mapValues { $0.sanitized() }
-        if s.outputA != nil, s.outputA == s.outputB { s.outputB = nil }  // FR-2: never the same device twice
+        var seen = Set<String>()
+        s.slots = Array(slots.prefix(KyberSettings.maxSlots)).map { uid in   // FR-2: never the same device twice
+            guard let uid, seen.insert(uid).inserted else { return nil }
+            return uid
+        }
+        while s.slots.count < KyberSettings.minSlots { s.slots.append(nil) }
         return s
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, slots, outputA, outputB, channelMode, devices
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        if let slots = try c.decodeIfPresent([String?].self, forKey: .slots) {
+            self.slots = slots
+        } else {   // schema 1 stored two named outputs
+            slots = [try c.decodeIfPresent(String.self, forKey: .outputA),
+                     try c.decodeIfPresent(String.self, forKey: .outputB)]
+        }
+        channelMode = try c.decodeIfPresent(ChannelChoice.self, forKey: .channelMode) ?? .stereo
+        devices = try c.decodeIfPresent([String: DeviceMemory].self, forKey: .devices) ?? [:]
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(schemaVersion, forKey: .schemaVersion)
+        try c.encode(slots, forKey: .slots)
+        try c.encode(channelMode, forKey: .channelMode)
+        try c.encode(devices, forKey: .devices)
     }
 }
 
@@ -89,7 +131,7 @@ public struct OutputDevice: Identifiable, Equatable, Sendable {
 }
 
 public enum StopReason: Equatable, Sendable {
-    case user, sleep, bothLost, captureFailed
+    case user, sleep, allLost, captureFailed
 }
 
 public enum KyberError: Error, Equatable, Sendable {
@@ -104,7 +146,7 @@ public enum KyberError: Error, Equatable, Sendable {
     public var message: String {
         switch self {
         case .notReady(let why): return why
-        case .sameDevice: return "pick two different speakers"
+        case .sameDevice: return "pick a different speaker for each slot"
         case .exclusionFailed: return "couldn't keep kyber. out of the capture"
         case .outputFailed(let name): return "\(name) didn't start"
         case .captureFailed: return "system audio capture stopped"
@@ -117,13 +159,14 @@ public enum KyberError: Error, Equatable, Sendable {
 public enum RoutingState: Equatable, Sendable {
     case stopped(StopReason?)
     case playing
-    case degraded(lost: Side)
+    case degraded(lost: [Side])
+    case syncing
     case test(secondsLeft: Int)
     case error(KyberError)
 
     public var isRouting: Bool {
         switch self {
-        case .playing, .degraded, .test: return true
+        case .playing, .degraded, .test, .syncing: return true
         case .stopped, .error: return false
         }
     }

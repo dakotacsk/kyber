@@ -8,7 +8,8 @@ swift run -c release kyber-selftest
 
 Runs the controller against a fake engine, process probe and volume control. Covers the two-output rule,
 volume taper, delay clamping and rate limiting, mute, mono, test sound, disconnect and reconnect, sleep,
-permission detection, saved settings and the macOS volume raise. `scripts/build-app.sh` runs it on every build.
+permission detection, saved settings, the macOS volume raise, 2–4 slots and settings migration, and tap
+and mic sync driven step by step with a fake clock. `scripts/build-app.sh` runs it on every build.
 
 XCTest needs full Xcode, so the upstream engine tests in `Vendor/SyncForgeKit/Tests` only run there.
 
@@ -36,6 +37,13 @@ Run each with two speakers playing music. Record pass or fail and what the log s
 | Sleep and wake | Stopped after wake, nothing plays until play. |
 | Speaker at 8% in macOS, then play | Raised to 50%, audible. |
 | Lower a speaker in Audio MIDI Setup while playing | Not undone; strip shows "speaker at N%". |
+| Tap sync with two speakers, then check with **test** | Clicks land together. |
+| Tap sync with a hearing aid and a speaker | Speech lines up; no echo between them. |
+| Tap sync, don't tap on one device | "only N of 8 taps", delays unchanged. |
+| Mic sync with two speakers | Delays set, "synced · mic" on each strip. |
+| Mic sync with earbuds chosen | "mic couldn't hear …", delays unchanged. |
+| Deny the microphone on first mic sync | "mic: …denied", delays unchanged. |
+| Add c and d, play, remove b | All play; c moves up to b without a gap on the others. |
 | Stop | Audio back on the default output within 1 s. |
 | Quit from the menu bar | Same as stop. |
 | `kill -9` while playing | Normal playback returns. |

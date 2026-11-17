@@ -6,6 +6,11 @@ import SwiftUI
 struct MainWindowView: View {
     let controller: KyberController
     @Environment(\.openWindow) private var openWindow
+    @State private var choosingSync = false
+
+    static let stripWidth: CGFloat = 218
+    /// 480 pt for two strips; each extra strip adds its width plus a gap.
+    static func width(for slots: Int) -> CGFloat { 32 + CGFloat(slots) * stripWidth + CGFloat(slots - 1) * 12 }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,12 +21,21 @@ struct MainWindowView: View {
                     .padding(.bottom, 16)
             }
             HStack(alignment: .top, spacing: 12) {
-                ChannelStripView(side: .a, controller: controller)
-                ChannelStripView(side: .b, controller: controller)
+                ForEach(controller.sides, id: \.self) { side in
+                    ChannelStripView(side: side, controller: controller)
+                        .frame(width: MainWindowView.stripWidth)
+                }
             }
             .padding(.horizontal, 16)
+            .overlay {
+                if let sync = controller.sync {
+                    SyncPanel(status: sync, controller: controller)
+                        .padding(.horizontal, 16)
+                }
+            }
             footer
         }
+        .frame(width: MainWindowView.width(for: controller.sides.count))
         .background(Brand.cream)
         .foregroundStyle(Brand.ink)
         .onAppear { WindowOpener.openAction = openWindow }
@@ -89,18 +103,50 @@ struct MainWindowView: View {
                     .overlay(Capsule().strokeBorder(testing ? Brand.cobalt : Brand.line))
             }
             .buttonStyle(.plain)
-            .disabled(!testing && !controller.canStart)
-            .opacity(!testing && !controller.canStart ? 0.4 : 1)
+            .disabled(!testing && !controller.canStart || controller.isSyncing)
+            .opacity(!testing && !controller.canStart || controller.isSyncing ? 0.4 : 1)
             .accessibilityLabel(testing ? "stop test sound" : "play test sound")
 
+            Button { choosingSync.toggle() } label: {
+                footerPill("sync", filled: controller.isSyncing)
+            }
+            .buttonStyle(.plain)
+            .disabled(!controller.canSync)
+            .opacity(controller.canSync || controller.isSyncing ? 1 : 0.4)
+            .help(controller.canSync ? "measure each device and set the delays" : (controller.notReadyReason ?? ""))
+            .popover(isPresented: $choosingSync, arrowEdge: .top) {
+                SyncChooser(controller: controller) { choosingSync = false }
+            }
+
             Spacer(minLength: 0)
-            Text("manual sync")
-                .font(Brand.text(12))
-                .foregroundStyle(Brand.muted)
-                .help("Delays are set by ear. kyber. does not measure speaker timing.")
+            if controller.settings.canAddSlot {
+                Button(action: controller.addSpeaker) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus").font(.system(size: 10, weight: .bold))
+                        Text("speaker").font(Brand.text(13, semibold: true))
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .foregroundStyle(Brand.ink)
+                    .overlay(Capsule().strokeBorder(Brand.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                }
+                .buttonStyle(.plain)
+                .disabled(controller.isSyncing)
+                .accessibilityLabel("add speaker \(Side.allCases[controller.sides.count].letter)")
+            }
         }
         .frame(height: 64)
         .padding(.horizontal, 20)
+    }
+
+    private func footerPill(_ title: String, filled: Bool) -> some View {
+        Text(title)
+            .font(Brand.text(13, semibold: true))
+            .padding(.horizontal, 16)
+            .frame(height: 34)
+            .foregroundStyle(filled ? .white : Brand.ink)
+            .background(Capsule().fill(filled ? Brand.cobalt : .white))
+            .overlay(Capsule().strokeBorder(filled ? Brand.cobalt : Brand.line))
     }
 
     private func modeButton(_ mode: ChannelChoice) -> some View {
@@ -123,7 +169,10 @@ struct MainWindowView: View {
         if case .error(let error) = controller.state {
             return error == .permissionBlocked ? .permission : .error(error.message)
         }
-        if let side = Side.allCases.first(where: { controller.timingNotice.contains($0) }) {
+        if let failure = controller.syncFailure {
+            return .syncFailed(failure)
+        }
+        if let side = controller.sides.first(where: { controller.timingNotice.contains($0) }) {
             return .checkTiming(side)
         }
         if !controller.hasAnySpeakerChosen {
@@ -141,10 +190,11 @@ struct StatusText {
     @MainActor init(controller: KyberController) {
         switch controller.state {
         case .stopped(.sleep): (label, detail, lamp) = ("paused", "mac slept", Brand.dim)
-        case .stopped(.bothLost): (label, detail, lamp) = ("stopped", "both speakers lost", Brand.dim)
+        case .stopped(.allLost): (label, detail, lamp) = ("stopped", "all speakers lost", Brand.dim)
         case .stopped: (label, detail, lamp) = ("stopped", "", Brand.dim)
         case .playing: (label, detail, lamp) = ("playing", controller.settings.channelMode.rawValue, Brand.live)
-        case .degraded(let lost): (label, detail, lamp) = ("playing", "\(lost.other.letter) only", Brand.check)
+        case .degraded(let lost): (label, detail, lamp) = ("playing", "\(lost.map(\.letter).joined(separator: ", ")) lost", Brand.check)
+        case .syncing: (label, detail, lamp) = ("syncing", controller.sync?.method.rawValue ?? "", Brand.check)
         case .test(let left): (label, detail, lamp) = ("test", "\(left) s", Brand.live)
         case .error(.permissionBlocked): (label, detail, lamp) = ("no audio", "", Brand.lost)
         case .error: (label, detail, lamp) = ("error", "", Brand.lost)
@@ -184,6 +234,7 @@ struct TransportButton: View {
 enum Banner: Equatable {
     case pairSpeakers
     case checkTiming(Side)
+    case syncFailed(String)
     case permission
     case error(String)
 }
@@ -209,6 +260,14 @@ struct BannerView: View {
                 Spacer()
                 pill("test") { controller.startTest() }
                 dismiss { controller.dismissTimingNotice(side) }
+            }
+        case .syncFailed(let message):
+            row(background: Brand.checkBackground) {
+                Circle().fill(Brand.check).frame(width: 7, height: 7)
+                Text("sync didn't apply").font(Brand.text(13, semibold: true))
+                Text(message).font(Brand.text(13)).foregroundStyle(Brand.muted).lineLimit(1)
+                Spacer()
+                dismiss { controller.dismissSyncFailure() }
             }
         case .permission:
             VStack(alignment: .leading, spacing: 10) {

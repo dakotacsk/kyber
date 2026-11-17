@@ -28,6 +28,46 @@ public protocol EngineDriving: AnyObject {
     func startClicks(uids: Set<String>)
     func stopClicks()
     func shutdown()
+
+    // MARK: Sync
+
+    /// Plays one click on `uid` about `seconds` from now, at `gain` (linear), ignoring mute.
+    /// Nil when that output isn't running.
+    func scheduleClick(uid: String, after seconds: Double, gain: Float) -> ScheduledClick?
+    /// Silences the captured program (used while sync clicks or chirps play).
+    func setProgramMuted(_ muted: Bool)
+    /// Monotonic host clock, and the milliseconds between two of its readings.
+    func hostNow() -> UInt64
+    func milliseconds(from: UInt64, to: UInt64) -> Double
+    /// Measures each output's acoustic latency with the Mac's microphone, beyond the delay kyber.
+    /// applies. Calls `progress` with short status text and `completion` once, on the main actor.
+    func measureWithMicrophone(uids: [String], progress: @escaping (String) -> Void,
+                               completion: @escaping (MicMeasurement) -> Void)
+    func cancelMicrophoneMeasurement()
+}
+
+/// A click placed on the program timeline, and the delay its output adds before playing it.
+public struct ScheduledClick: Equatable, Sendable {
+    public var host: UInt64
+    public var outputDelayMs: Double
+    public init(host: UInt64, outputDelayMs: Double) {
+        self.host = host
+        self.outputDelayMs = outputDelayMs
+    }
+}
+
+public struct MicMeasurement: Equatable, Sendable {
+    /// Latency per output UID in milliseconds.
+    public var latencies: [String: Double] = [:]
+    /// Why an output couldn't be measured, per UID.
+    public var failures: [String: String] = [:]
+    /// Set when the whole measurement failed (no microphone, permission denied, cancelled).
+    public var error: String?
+    public init(latencies: [String: Double] = [:], failures: [String: String] = [:], error: String? = nil) {
+        self.latencies = latencies
+        self.failures = failures
+        self.error = error
+    }
 }
 
 /// Drives the vendored SyncForge engine. kyber. owns persistence, so the engine's own store is
@@ -113,7 +153,75 @@ public final class SyncForgeEngineAdapter: EngineDriving {
 
     public func stopClicks() { engine.stopSyncClicks() }
 
-    public func shutdown() { engine.shutdown() }
+    public func shutdown() {
+        calibration?.cancel()
+        engine.shutdown()
+    }
+
+    // MARK: Sync
+
+    private var calibration: CalibrationEngine?
+    private var calibrationTask: Task<Void, Never>?
+
+    public func scheduleClick(uid: String, after seconds: Double, gain: Float) -> ScheduledClick? {
+        guard let r = engine.renderer(for: uid), r.isRunning else { return nil }
+        let host = HostTime.offset(HostTime.now(), seconds: seconds)
+        r.playTestSignal(TestSignals.click(sampleRate: r.sampleRate), timelineStart: host, gain: gain)
+        let delay = engine.currentTimings()[uid]?.totalDelayMs ?? 0
+        return ScheduledClick(host: host, outputDelayMs: delay)
+    }
+
+    public func setProgramMuted(_ muted: Bool) { engine.setProgramMuted(muted) }
+
+    public func hostNow() -> UInt64 { HostTime.now() }
+
+    public func milliseconds(from: UInt64, to: UInt64) -> Double {
+        HostTime.seconds(Int64(bitPattern: to &- from)) * 1000
+    }
+
+    public func measureWithMicrophone(uids: [String], progress: @escaping (String) -> Void,
+                                      completion: @escaping (MicMeasurement) -> Void) {
+        calibration?.cancel()
+        calibrationTask?.cancel()
+        let cal = CalibrationEngine(engine: engine)
+        cal.options.apply = false        // kyber. owns the delays
+        cal.options.autoEQ = false
+        cal.options.matchLevels = false
+        cal.options.verify = false
+        calibration = cal
+        calibrationTask = Task { @MainActor [weak self] in
+            let meter = Task { @MainActor in
+                while !Task.isCancelled {
+                    switch cal.phase {
+                    case .listening: progress("listening to the room")
+                    case .measuring(let name): progress("measuring \(name)")
+                    default: break
+                    }
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+            }
+            var result = MicMeasurement()
+            do {
+                let report = try await cal.run(outputs: uids, microphoneUID: nil)
+                for m in report.measurements {
+                    if let l = m.latencyMs, m.confidence != .failed {
+                        result.latencies[m.uid] = l
+                    } else {
+                        result.failures[m.uid] = m.failure ?? "not heard"
+                    }
+                }
+            } catch is CancellationError {
+                result.error = "cancelled"
+            } catch {
+                result.error = error.localizedDescription
+            }
+            meter.cancel()
+            self?.calibration = nil
+            completion(result)
+        }
+    }
+
+    public func cancelMicrophoneMeasurement() { calibration?.cancel() }
 
     private func observe() {
         withObservationTracking {

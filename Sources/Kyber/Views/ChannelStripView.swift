@@ -179,7 +179,16 @@ struct ChannelStripView: View {
 
     private var delaySection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("delay").font(Brand.text(12, semibold: true)).foregroundStyle(Brand.muted)
+            HStack {
+                Text("delay").font(Brand.text(12, semibold: true)).foregroundStyle(Brand.muted)
+                Spacer()
+                if let method = controller.lastSync?.method {
+                    Text("synced · \(method.rawValue)")
+                        .font(Brand.text(11, semibold: true))
+                        .foregroundStyle(Brand.liveText)
+                        .help("set by \(method.rawValue) sync; editing the delay switches back to manual")
+                }
+            }
             HStack(spacing: 6) {
                 stepButton("−", by: -1)
                 HStack(spacing: 4) {
@@ -253,11 +262,10 @@ struct DevicePicker: View {
 
     var body: some View {
         let current = controller.settings.uid(for: side)
-        let otherUID = controller.settings.uid(for: side.other)
         Menu {
             ForEach(controller.outputs) { output in
-                if output.uid == otherUID {
-                    Button("\(output.name) · \(side.other.letter)") {}.disabled(true)
+                if let other = controller.settings.side(of: output.uid), other != side {
+                    Button("\(output.name) · \(other.letter)") {}.disabled(true)
                 } else {
                     Button {
                         try? controller.assign(output.uid, to: side)
@@ -275,6 +283,10 @@ struct DevicePicker: View {
                 Button("none") { try? controller.assign(nil, to: side) }
             }
             Button("bluetooth settings…") { SystemLinks.open(SystemLinks.bluetooth) }
+            if controller.settings.canRemoveSlot {
+                Divider()
+                Button("remove \(side.letter)") { controller.removeSpeaker(side) }
+            }
         } label: {
             HStack {
                 Text(title)

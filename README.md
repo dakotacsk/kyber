@@ -1,7 +1,8 @@
 # kyber.
 
-A menu-bar Mac app that plays your system audio on two Bluetooth speakers at once, with separate
-volume, mute and delay for each. Built on the [SyncForge](https://github.com/alexandrustefan/syncforge)
+A menu-bar Mac app that plays your system audio on two to four Bluetooth devices at once, with separate
+volume, mute and delay for each, and a sync that sets the delays by microphone (speakers) or by tapping
+(hearing aids and anything else). Built on the [SyncForge](https://github.com/alexandrustefan/syncforge)
 audio engine (MIT), vendored in `Vendor/SyncForgeKit`.
 
 ## Docs
@@ -32,7 +33,7 @@ overrides the placeholder bundle ID `app.kyber.kyber`.
 ## Test
 
 ```bash
-swift run -c release kyber-selftest      # app logic: 24 tests, no XCTest needed
+swift run -c release kyber-selftest      # app logic: 33 tests, no XCTest needed
 ```
 
 The upstream engine tests in `Vendor/SyncForgeKit/Tests` use XCTest, which only ships with full Xcode.

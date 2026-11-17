@@ -13,11 +13,10 @@
 | `SyncForgeCore/Engine/SyncEngine.swift` | `startSyncClicks` multiplies the click gain by each output's program gain. Engine log moved to `~/Library/Logs/kyber/engine.log`. | FR-17: test clicks respect volume and mute. |
 | `SyncForgeCore/Profiles/ProfileStore.swift` | Default file path under `Application Support/kyber`. | kyber. passes an in-memory store, so this file is never written. |
 
-## Not yet removed
+## Used, unused
 
-Calibration, microphone capture (`sf_mic.c`), Live Sync and AutoEQ are still compiled but never called by kyber.
-The app has no microphone usage description or audio-input entitlement, so macOS can't prompt for the
-microphone. Removing the code needs changes in `OutputRenderer`, `Models` and `SyncEngine`; tracked as cleanup.
+kyber.'s mic sync uses `CalibrationEngine` and the microphone recorder (`sf_mic.c`) unchanged, with
+`apply`, `autoEQ`, `verify` and level matching off. Live Sync and AutoEQ are compiled but never called.
 
 ## Updating
 

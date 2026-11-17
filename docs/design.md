@@ -1,6 +1,6 @@
 # kyber. system design
 
-kyber. is a SwiftUI menu-bar app on top of the MIT-licensed [SyncForge](https://github.com/alexandrustefan/syncforge)
+kyber. is a SwiftUI menu-bar app that routes system audio to two to four outputs, on top of the MIT-licensed [SyncForge](https://github.com/alexandrustefan/syncforge)
 engine, vendored in `Vendor/SyncForgeKit`. The engine's C real-time layer and Swift device layer are kept
 almost as they are. kyber. adds a controller that enforces two outputs, its own settings store and log,
 and the interface. Requirement IDs refer to [requirements.md](requirements.md).
@@ -12,8 +12,8 @@ flowchart LR
   subgraph UI["Sources/Kyber · SwiftUI, main thread"]
     MB[MenuBarContent]
     MW[MainWindowView]
-    SA[ChannelStripView a]
-    SB[ChannelStripView b]
+    SA[ChannelStripView a…d]
+    SP[SyncPanel]
   end
   subgraph Core["Sources/KyberCore · @MainActor"]
     KC[KyberController]
@@ -28,20 +28,21 @@ flowchart LR
     DM[AudioDeviceManager]
     CAP[SystemAudioCapture]
     RING[SourceRing]
-    RA[OutputRenderer a]
-    RB[OutputRenderer b]
+    CAL[CalibrationEngine]
+    RA[OutputRenderer a…d]
   end
   UI --> KC
   KC --> SS & DL & PP & DV & AD
   AD --> SE
-  SE --> DM & CAP & RA & RB
-  CAP --> RING --> RA & RB
+  AD --> CAL
+  SE --> DM & CAP & RA
+  CAP --> RING --> RA
 ```
 
 ### Signal path
 
 ```
-system playback → process tap (excludes kyber.) → source ring → renderer a / b → speaker
+system playback → process tap (excludes kyber.) → source ring → renderer per slot → device
 ```
 
 Each renderer reads the ring at `T − delay`, resamples to its device's rate with drift correction, applies
@@ -56,23 +57,25 @@ speaker's own buffer, so timing stays manual (FR-25).
 | Main | SwiftUI, `KyberController`, settings, the 1 Hz tick | Calls the engine's control API |
 | Engine control | Device listeners, start/stop, stats | Writes parameters with single-writer seqlocks |
 | Capture IOProc | Tap input into the ring | Relaxed atomics for counters |
-| Renderer IOProc ×2 | One per speaker, C only | Reads parameter snapshots, never waits |
+| Renderer IOProc ×N | One per device (2–4), C only | Reads parameter snapshots, never waits |
 
 ## Components
 
 | Component | File | Responsibility |
 |---|---|---|
-| `KyberController` | `KyberCore/KyberController.swift` | Owns `RoutingState`. Enforces two distinct outputs. Maps settings to engine profiles. Runs start/stop, test, recovery, the sleep observer and the 1 Hz tick (test countdown, permission heuristic, underrun logging, macOS volume check). |
+| `KyberController` | `KyberCore/KyberController.swift` | Owns `RoutingState`. Enforces 2–4 distinct outputs. Runs tap and mic sync. Maps settings to engine profiles. Runs start/stop, test, recovery, the sleep observer and the 1 Hz tick (test countdown, permission heuristic, underrun logging, macOS volume check). |
 | `EngineDriving` / `SyncForgeEngineAdapter` | `KyberCore/EngineDriving.swift` | The only code that touches `SyncEngine`. In-memory profile store, manual delay mode, flat EQ, 1 s max delay, 2 s reconnect fade. Filters private, virtual and aggregate devices out of the list. A fake engine implements the same protocol for tests. |
 | `SettingsStore` | `KyberCore/SettingsStore.swift` | JSON `KyberSettings` in UserDefaults (`kyber.settings`), saved 0.5 s after the last change. Values are clamped on load. |
+| `TapSync`, `KyberSync` | `KyberCore/Sync.swift` | Tap bookkeeping (accept window, per-device medians, spread check) and the delay formula, free of timers so tests drive them directly. |
 | `SystemProcessProbe` | `KyberCore/ProcessProbe.swift` | Resolves kyber.'s own Core Audio process object (FR-9) and reports whether another process is playing (FR-24). |
 | `SystemDeviceVolume` | `KyberCore/DeviceVolume.swift` | Reads and sets each output's macOS volume and mute (FR-11). |
 | `DiagnosticsLog` | `KyberCore/DiagnosticsLog.swift` | `os.Logger` plus `~/Library/Logs/kyber/kyber.log`, rotated at 512 KB with one backup. Events only, never audio. |
 | `SystemAudioCapture` | SyncForge, changed | Global stereo tap excluding kyber., `muteBehavior = .mutedWhenTapped`, private aggregate device. Throws if kyber.'s process object can't be resolved. |
+| `CalibrationEngine` | SyncForge | Mic sync. kyber. runs it with `apply`, `autoEQ`, `verify` and level matching off and reads the measured latencies. |
 | `SourceRing`, `OutputRenderer` | SyncForge | Shared timeline ring; per-device IOProc with delay read, resampler, drift servo, gain, fade, limiter. |
 
 Local changes to the engine are listed in [`Vendor/SyncForgeKit/UPSTREAM.md`](../Vendor/SyncForgeKit/UPSTREAM.md).
-SyncForge's calibration, microphone, Live Sync and AutoEQ code is still compiled but never called.
+SyncForge's Live Sync and AutoEQ are compiled but never called.
 
 ## Behavior
 
@@ -88,6 +91,10 @@ stateDiagram-v2
   Degraded --> Stopped: other speaker lost
   Playing --> Test: test
   Stopped --> Test: test (test-only session)
+  Playing --> Syncing: tap or mic sync
+  Stopped --> Syncing: sync (temporary session)
+  Syncing --> Playing: done, failed or cancelled
+  Syncing --> Degraded: device lost
   Test --> Playing: 30 s or stop test
   Playing --> Stopped: stop, sleep, capture failure
   Playing --> Error: permission blocked
@@ -118,6 +125,28 @@ Stop disables the engine: the tap is destroyed so normal playback returns, then 
 | Sleep | `NSWorkspace.willSleepNotification` | Stop, including any test. | 23 |
 | Quit | `applicationWillTerminate` | Save settings, shut the engine down. On a kill, macOS removes the private tap. | NFR-6 |
 
+### Sync
+
+Every device has latency kyber. can't see: Bluetooth buffering, the speaker's own DSP, a hearing aid's
+processing. A sync measures it and sets each delay to `slowest − own`, so the slowest device gets 0 ms.
+
+**Tap.** For each slot in turn, `scheduleClick` places one click on that output's timeline 1.3–2.6 s
+ahead (random, so the listener reacts instead of tapping along to a beat) and returns the click's host
+time plus the delay the output adds before it plays (`base + applied delay`). On a tap (pointer down or
+space) the lag is `now − click − output delay`, which leaves device latency plus reaction time. Taps
+outside 80 ms–1.5 s are ignored; a click with no tap expires after its window. Eight clicks per device,
+median per device, fail below 5 taps or above 60 ms spread. Reaction time is common to all devices and
+cancels in `slowest − own`.
+
+**Mic.** `CalibrationEngine.run(outputs:)` plays chirps one output at a time, then interleaved, recorded
+by the built-in microphone, and reports latency beyond each output's applied delay. The microphone's own
+delay is common to all outputs and cancels. Hearing aids and earbuds can't be heard by the Mac's mic, so
+they need tap sync.
+
+Both mute the captured program while they run, and a sync started while stopped runs in a temporary
+session that ends with it. The app needs `NSMicrophoneUsageDescription` and the
+`com.apple.security.device.audio-input` entitlement (hardened runtime) for mic sync only.
+
 ### Delay model
 
 The engine keeps a shared base latency (45 ms) and raises it 10 ms at a time on underruns. The user's
@@ -135,9 +164,8 @@ lowered afterwards (FR-11).
 
 ```swift
 struct KyberSettings: Codable {
-    var schemaVersion = 1
-    var outputA: String?                        // device UID
-    var outputB: String?
+    var schemaVersion = 2                       // 1 stored outputA/outputB; migrated on load
+    var slots: [String?] = [nil, nil]           // device UID per slot, a first, 2...4 entries
     var channelMode: ChannelChoice = .stereo    // .stereo | .mono
     var devices: [String: DeviceMemory] = [:]   // remembered per UID
 }
@@ -149,7 +177,7 @@ struct DeviceMemory: Codable {
 }
 ```
 
-Mute all and test state aren't saved. The log records start/stop with reason, sample rates, underruns,
+Mute all, test and sync state aren't saved. The log records start/stop with reason, sample rates, underruns,
 disconnects, reconnects, macOS volume changes and errors.
 
 ## Build and packaging
@@ -158,5 +186,6 @@ disconnects, reconnects, macOS volume changes and errors.
 - Targets: `SyncForgeRT` (C), `SyncForgeCore`, `sfctl` (engine CLI), `KyberCore`, `Kyber` (app),
   `kyber-selftest`.
 - `scripts/build-app.sh` builds release arm64, runs the self-test, assembles `build/kyber.app` with icon and
-  fonts, writes `Info.plist` (`LSUIElement`, `NSAudioCaptureUsageDescription`, minimum macOS 15.0) and signs
-  with hardened runtime. No sandbox, no microphone usage string, no network entitlement.
+  fonts, writes `Info.plist` (`LSUIElement`, `NSAudioCaptureUsageDescription`, `NSMicrophoneUsageDescription`,
+  minimum macOS 15.0) and signs with hardened runtime and the audio-input entitlement. No sandbox, no
+  network entitlement.

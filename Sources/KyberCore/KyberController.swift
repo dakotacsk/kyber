@@ -1,9 +1,10 @@
 import AppKit
 import Foundation
 import Observation
+import SyncForgeCore
 
-/// kyber.'s state machine. Enforces exactly two distinct outputs, maps settings onto the engine,
-/// and handles test sound, sleep, disconnects and blocked capture.
+/// kyber.'s state machine. Enforces two to four distinct outputs, maps settings onto the engine,
+/// and handles test sound, sync, sleep, disconnects and blocked capture.
 @MainActor
 @Observable
 public final class KyberController {
@@ -13,6 +14,8 @@ public final class KyberController {
     public static let lowHardwareVolume = 0.25
     /// What "raise" sets the speaker's macOS volume to.
     public static let raisedHardwareVolume = 0.5
+    /// Sync clicks play at this level times the device's kyber. volume (at least 30 %).
+    public static let syncClickDb = -12.0
 
     public private(set) var state: RoutingState = .stopped(nil)
     public private(set) var outputs: [OutputDevice] = []
@@ -22,6 +25,12 @@ public final class KyberController {
     public private(set) var testSecondsLeft: Int?
     /// Sides whose speaker is turned down (or muted) in macOS itself, with its volume 0...1.
     public private(set) var lowHardwareVolume: [Side: Double] = [:]
+    /// Progress of a running sync, nil otherwise.
+    public private(set) var sync: SyncStatus?
+    /// The last sync that set the delays; cleared when a delay is edited by hand.
+    public private(set) var lastSync: SyncResult?
+    /// Why the last sync didn't apply, shown until dismissed or another sync starts.
+    public private(set) var syncFailure: String?
 
     @ObservationIgnored private let engine: EngineDriving
     @ObservationIgnored private let store: SettingsStore
@@ -34,6 +43,15 @@ public final class KyberController {
     @ObservationIgnored private var pendingPush: DispatchWorkItem?
     @ObservationIgnored private var sleepObserver: NSObjectProtocol?
     @ObservationIgnored private var lastUnderruns: UInt64 = 0
+
+    // Sync internals. `schedule` and `randomGap` are injectable so tests can step through a sync.
+    @ObservationIgnored public var schedule: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { work() } }
+    }
+    @ObservationIgnored public var randomGap: () -> Double = { Double.random(in: TapSync.gapSeconds) }
+    @ObservationIgnored private var tapSync: TapSync?
+    @ObservationIgnored private var pendingClick: ScheduledClick?
+    @ObservationIgnored private var syncGeneration = 0
 
     public init(engine: EngineDriving, store: SettingsStore, log: DiagnosticsLog?,
                 probe: ProcessProbing, volumes: DeviceVolumeControlling? = nil, runsTimers: Bool = true) {
@@ -50,7 +68,7 @@ public final class KyberController {
         refreshNames()
         pushConfig()
         refreshHardwareVolumes()
-        log?.log("launched, stopped (FR-27); \(outputs.count) outputs")
+        log?.log("launched, stopped (FR-27); \(outputs.count) outputs, \(settings.slots.count) slots")
         if runsTimers {
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.tick() }
@@ -64,6 +82,9 @@ public final class KyberController {
 
     // MARK: - Derived
 
+    /// The slots in use, a first.
+    public var sides: [Side] { settings.sides }
+
     public func device(for side: Side) -> OutputDevice? {
         settings.uid(for: side).flatMap { uid in outputs.first { $0.uid == uid } }
     }
@@ -72,26 +93,28 @@ public final class KyberController {
 
     public func isAlive(_ side: Side) -> Bool { device(for: side)?.isAlive == true }
 
-    /// Why play is disabled, or nil when both speakers are ready (FR-5).
+    public func name(for side: Side) -> String {
+        device(for: side)?.name ?? memory(for: side)?.lastKnownName ?? "speaker \(side.letter)"
+    }
+
+    /// Why play is disabled, or nil when every slot is ready (FR-5).
     public var notReadyReason: String? {
-        guard let a = settings.outputA else { return "choose speaker a" }
-        guard let b = settings.outputB else { return "choose speaker b" }
-        if a == b { return KyberError.sameDevice.message }
-        for side in Side.allCases where !isAlive(side) {
-            let name = device(for: side)?.name ?? settings.memory(for: side)?.lastKnownName ?? "speaker \(side.letter)"
-            return "\(name) is off"
-        }
+        for side in sides where settings.uid(for: side) == nil { return "choose speaker \(side.letter)" }
+        for side in sides where !isAlive(side) { return "\(name(for: side)) is off" }
         return nil
     }
 
     public var canStart: Bool { notReadyReason == nil }
     public var isRouting: Bool { engine.isRunning }
-    public var hasAnySpeakerChosen: Bool { settings.outputA != nil || settings.outputB != nil }
+    public var hasAnySpeakerChosen: Bool { settings.slots.contains { $0 != nil } }
+    public var isSyncing: Bool { sync != nil }
+    public var canSync: Bool { sync == nil && (canStart || (isRouting && sides.allSatisfy(isAlive))) }
 
     // MARK: - Outputs
 
     public func assign(_ uid: String?, to side: Side) throws {
-        if let uid, uid == settings.uid(for: side.other) { throw KyberError.sameDevice }
+        guard side.index < settings.slots.count, sync == nil else { return }
+        if let uid, let other = settings.side(of: uid), other != side { throw KyberError.sameDevice }
         guard uid != settings.uid(for: side) else { return }
         settings.setUID(uid, for: side)
         if let uid, settings.devices[uid] == nil {
@@ -99,6 +122,7 @@ public final class KyberController {
             settings.devices[uid] = DeviceMemory(lastKnownName: name)
         }
         timingNotice.remove(side)
+        lastSync = nil
         log?.log("speaker \(side.letter) -> \(uid.flatMap { u in outputs.first { $0.uid == u }?.name } ?? "none")")
         persist()
         pushConfig()
@@ -106,14 +130,38 @@ public final class KyberController {
         updateRoutingState()
     }
 
+    /// Adds an empty slot (c, then d).
+    public func addSpeaker() {
+        guard settings.canAddSlot, sync == nil else { return }
+        settings.slots.append(nil)
+        log?.log("added slot \(sides.last!.letter)")
+        persist()
+    }
+
+    /// Removes a slot; later slots move up a letter. At least two stay.
+    public func removeSpeaker(_ side: Side) {
+        guard settings.canRemoveSlot, sync == nil, side.index < settings.slots.count else { return }
+        log?.log("removed slot \(side.letter) (\(settings.uid(for: side).map { _ in name(for: side) } ?? "empty"))")
+        settings.slots.remove(at: side.index)
+        // Per-side UI state follows the devices to their new letters.
+        timingNotice = Set(timingNotice.compactMap { shifted($0, removing: side) })
+        lastSync = nil
+        persist()
+        pushConfig(immediately: true)
+        refreshHardwareVolumes()
+        updateRoutingState()
+    }
+
+    private func shifted(_ s: Side, removing removed: Side) -> Side? {
+        if s == removed { return nil }
+        return s > removed ? Side.allCases[s.index - 1] : s
+    }
+
     // MARK: - Routing
 
     public func start() throws {
-        guard testSecondsLeft == nil, !engine.isRunning else { return }
-        if let reason = notReadyReason {
-            throw settings.outputA != nil && settings.outputA == settings.outputB
-                ? KyberError.sameDevice : KyberError.notReady(reason)
-        }
+        guard testSecondsLeft == nil, sync == nil, !engine.isRunning else { return }
+        if let reason = notReadyReason { throw KyberError.notReady(reason) }
         guard probe.ownProcessObjectExists() else {
             fail(.exclusionFailed)
             throw KyberError.exclusionFailed
@@ -132,19 +180,21 @@ public final class KyberController {
             throw error
         }
         let active = engine.activeOutputUIDs
-        let missing = Side.allCases.filter { side in !active.contains(settings.uid(for: side) ?? "") }
+        let missing = sides.filter { !active.contains(settings.uid(for: $0) ?? "") }
         if !missing.isEmpty {
             engine.setRunning(false)
-            let names = missing.map { device(for: $0)?.name ?? "speaker \($0.letter)" }.joined(separator: " and ")
+            let names = missing.map { name(for: $0) }.joined(separator: " and ")
             fail(.outputFailed(names))
             throw KyberError.outputFailed(names)
         }
         state = .playing
         lastUnderruns = engine.underrunCount
-        log?.log("playing: a=\(device(for: .a)?.name ?? "?") \(device(for: .a)?.sampleRateLabel ?? "") b=\(device(for: .b)?.name ?? "?") \(device(for: .b)?.sampleRateLabel ?? "") \(settings.channelMode.rawValue)")
+        let summary = sides.map { "\($0.letter)=\(name(for: $0)) \(device(for: $0)?.sampleRateLabel ?? "")" }
+        log?.log("playing: \(summary.joined(separator: " ")) \(settings.channelMode.rawValue)")
     }
 
     public func stop(reason: StopReason = .user) {
+        if sync != nil { endSync(apply: nil, failure: nil, endSession: false) }
         if testSecondsLeft != nil {
             engine.stopClicks()
             testSecondsLeft = nil
@@ -164,14 +214,27 @@ public final class KyberController {
         if case .error = state { state = .stopped(nil) }
     }
 
+    /// Starts routing for a test or sync if it isn't on yet; that session ends with the test or sync.
+    private func ensureSession() -> Bool {
+        guard !engine.isRunning else { return true }
+        do { try start() } catch { return false }
+        testOnlySession = true
+        return true
+    }
+
+    private func endTemporarySession() {
+        if testOnlySession {
+            testOnlySession = false
+            stop()
+        } else {
+            updateRoutingState()
+        }
+    }
+
     // MARK: - Test sound (FR-16 to FR-18)
 
     public func startTest() {
-        guard testSecondsLeft == nil else { return }
-        if !engine.isRunning {
-            do { try start() } catch { return }
-            testOnlySession = true
-        }
+        guard testSecondsLeft == nil, sync == nil, ensureSession() else { return }
         testSecondsLeft = KyberController.testDuration
         timingNotice = []
         engine.startClicks(uids: clickTargets())
@@ -184,12 +247,7 @@ public final class KyberController {
         engine.stopClicks()
         testSecondsLeft = nil
         log?.log("test stopped")
-        if testOnlySession {
-            testOnlySession = false
-            stop()
-        } else {
-            updateRoutingState()
-        }
+        endTemporarySession()
     }
 
     public func toggleTest() {
@@ -197,7 +255,177 @@ public final class KyberController {
     }
 
     private func clickTargets() -> Set<String> {
-        Set(Side.allCases.compactMap { isAlive($0) ? settings.uid(for: $0) : nil })
+        Set(sides.compactMap { isAlive($0) ? settings.uid(for: $0) : nil })
+    }
+
+    // MARK: - Sync
+
+    /// Tap sync: each device in turn plays clicks at random moments and the listener taps on each.
+    public func startTapSync() {
+        guard beginSync(.tap) else { return }
+        tapSync = TapSync(order: sides)
+        log?.log("tap sync started: \(sides.map(\.letter).joined())")
+        scheduleNextClick()
+    }
+
+    /// The listener heard a click. Taps outside the accepted window are ignored.
+    public func tap() {
+        guard var t = tapSync, let click = pendingClick else { return }
+        let lag = engine.milliseconds(from: click.host, to: engine.hostNow()) - click.outputDelayMs
+        guard t.record(lagMs: lag) else { return }
+        pendingClick = nil
+        t.clickDone()
+        tapSync = t
+        syncGeneration += 1
+        let generation = syncGeneration
+        updateTapStatus()
+        schedule(0.25) { [weak self] in
+            guard let self, generation == self.syncGeneration else { return }
+            self.scheduleNextClick()
+        }
+    }
+
+    /// Mic sync: the Mac's microphone measures a chirp from each speaker.
+    public func startMicSync() {
+        guard beginSync(.mic) else { return }
+        let uids = sides.compactMap { settings.uid(for: $0) }
+        sync = SyncStatus(method: .mic, message: "starting", side: nil, step: 0, total: uids.count)
+        log?.log("mic sync started")
+        syncGeneration += 1
+        let generation = syncGeneration
+        engine.measureWithMicrophone(uids: uids, progress: { [weak self] message in
+            guard let self, generation == self.syncGeneration, self.sync != nil else { return }
+            self.sync?.message = message
+        }, completion: { [weak self] result in
+            guard let self, generation == self.syncGeneration, self.sync != nil else { return }
+            self.finishMicSync(result)
+        })
+    }
+
+    public func cancelSync() {
+        guard sync != nil else { return }
+        log?.log("sync cancelled")
+        endSync(apply: nil, failure: nil)
+    }
+
+    public func dismissSyncFailure() { syncFailure = nil }
+
+    private func beginSync(_ method: SyncMethod) -> Bool {
+        guard sync == nil, sides.allSatisfy(isAlive) else { return false }
+        if testSecondsLeft != nil {
+            engine.stopClicks()
+            testSecondsLeft = nil
+        }
+        guard ensureSession() else { return false }
+        syncFailure = nil
+        timingNotice = []
+        sync = SyncStatus(method: method, message: "", side: nil, step: 0, total: 0)
+        engine.setProgramMuted(true)
+        updateRoutingState()
+        return true
+    }
+
+    private func scheduleNextClick() {
+        guard sync != nil, let t = tapSync else { return }
+        guard let side = t.current, let uid = settings.uid(for: side) else {
+            finishTapSync()
+            return
+        }
+        let gap = randomGap()
+        guard let click = engine.scheduleClick(uid: uid, after: gap, gain: syncClickGain(side)) else {
+            log?.log("tap sync: \(name(for: side)) didn't play", level: .warning)
+            endSync(apply: nil, failure: "\(name(for: side)) didn't play")
+            return
+        }
+        pendingClick = click
+        updateTapStatus()
+        syncGeneration += 1
+        let generation = syncGeneration
+        // Give up on this click once it's long past: the gap, the output's delay and the tap window.
+        schedule(gap + click.outputDelayMs / 1000 + TapSync.acceptMs.upperBound / 1000) { [weak self] in
+            guard let self, generation == self.syncGeneration, var t = self.tapSync else { return }
+            self.pendingClick = nil
+            t.clickDone()
+            self.tapSync = t
+            self.scheduleNextClick()
+        }
+    }
+
+    private func updateTapStatus() {
+        guard let t = tapSync else { return }
+        let side = t.current
+        sync = SyncStatus(method: .tap, message: side.map { "tap when you hear \(name(for: $0))" } ?? "",
+                          side: side, step: t.clicksPlayed, total: TapSync.clicksPerDevice)
+    }
+
+    private func finishTapSync() {
+        guard let t = tapSync else { return }
+        let (latencies, failures) = t.latencies()
+        for side in sides {
+            let taps = t.lags[side]?.map { String(Int($0.rounded())) }.joined(separator: " ") ?? ""
+            let outcome = latencies[side].map { "\(Int($0.rounded())) ms" } ?? failures[side] ?? "?"
+            log?.log("tap sync \(side.letter): taps \(taps) ms -> \(outcome)")
+        }
+        if let side = sides.first(where: { failures[$0] != nil }) {
+            endSync(apply: nil, failure: "\(side.letter): \(failures[side]!) · try again")
+        } else {
+            endSync(apply: SyncResult(method: .tap, latencies: latencies, delays: KyberSync.delays(latencies: latencies)),
+                    failure: nil)
+        }
+    }
+
+    private func finishMicSync(_ result: MicMeasurement) {
+        if let error = result.error {
+            endSync(apply: nil, failure: error == "cancelled" ? nil : "mic: \(error.lowercased())")
+            return
+        }
+        var latencies: [Side: Double] = [:]
+        for side in sides {
+            guard let uid = settings.uid(for: side) else { continue }
+            if let l = result.latencies[uid] {
+                latencies[side] = l
+                log?.log("mic sync \(side.letter): \(Int(l.rounded())) ms")
+            } else {
+                log?.log("mic sync \(side.letter): \(result.failures[uid] ?? "not measured")", level: .warning)
+            }
+        }
+        if let side = sides.first(where: { latencies[$0] == nil }) {
+            endSync(apply: nil, failure: "mic couldn't hear \(side.letter) · try tap")
+        } else {
+            endSync(apply: SyncResult(method: .mic, latencies: latencies, delays: KyberSync.delays(latencies: latencies)),
+                    failure: nil)
+        }
+    }
+
+    /// Ends a sync, applying its delays when it succeeded.
+    private func endSync(apply result: SyncResult?, failure: String?, endSession: Bool = true) {
+        let wasMic = sync?.method == .mic
+        syncGeneration += 1
+        tapSync = nil
+        pendingClick = nil
+        sync = nil
+        if wasMic { engine.cancelMicrophoneMeasurement() }
+        engine.stopClicks()
+        engine.setProgramMuted(false)
+        if let result {
+            for (side, ms) in result.delays {
+                mutateMemory(side) { $0.delayMs = ms }
+            }
+            pushConfig(immediately: true)
+            lastSync = result
+            let summary = sides.map { "\($0.letter) \(result.delays[$0] ?? 0)" }.joined(separator: ", ")
+            log?.log("synced by \(result.method.rawValue): delays \(summary) ms")
+        }
+        if let failure {
+            syncFailure = failure
+            log?.log("sync failed: \(failure)", level: .warning)
+        }
+        if endSession { endTemporarySession() }
+    }
+
+    private func syncClickGain(_ side: Side) -> Float {
+        let volume = max(memory(for: side)?.volume ?? DeviceMemory.defaultVolume, 0.3)
+        return TestSignals.dbToGain(KyberController.syncClickDb) * Float(SyncMath.sliderGain(volume))
     }
 
     // MARK: - Per-speaker controls
@@ -209,7 +437,10 @@ public final class KyberController {
     }
 
     public func setDelay(_ ms: Int, side: Side) {
-        mutateMemory(side) { $0.delayMs = min(max(ms, 0), DeviceMemory.maxDelayMs) }
+        guard sync == nil else { return }
+        let clamped = min(max(ms, 0), DeviceMemory.maxDelayMs)
+        if memory(for: side)?.delayMs != clamped { lastSync = nil }   // edited by hand: no longer the synced value
+        mutateMemory(side) { $0.delayMs = clamped }
         timingNotice.remove(side)
         pushConfig()   // rate-limited to one engine update per 50 ms (FR-14)
     }
@@ -247,7 +478,7 @@ public final class KyberController {
     public func raiseHardwareVolume(_ side: Side) {
         guard let volumes, let uid = settings.uid(for: side), isAlive(side) else { return }
         volumes.setHardwareVolume(uid: uid, to: KyberController.raisedHardwareVolume)
-        log?.log("\(device(for: side)?.name ?? uid) macOS volume raised to \(Int(KyberController.raisedHardwareVolume * 100))%")
+        log?.log("\(name(for: side)) macOS volume raised to \(Int(KyberController.raisedHardwareVolume * 100))%")
         refreshHardwareVolumes()
     }
 
@@ -255,14 +486,14 @@ public final class KyberController {
     /// sets the level. Later changes the user makes are left alone and only flagged in the strip.
     private func raiseLowHardwareVolumes() {
         refreshHardwareVolumes()
-        for side in Side.allCases where lowHardwareVolume[side] != nil { raiseHardwareVolume(side) }
+        for side in sides where lowHardwareVolume[side] != nil { raiseHardwareVolume(side) }
     }
 
     /// Re-reads each chosen speaker's macOS volume. Runs every second, since the user can change it elsewhere.
     public func refreshHardwareVolumes() {
         guard let volumes else { return }
         var low: [Side: Double] = [:]
-        for side in Side.allCases {
+        for side in sides {
             guard let uid = settings.uid(for: side), isAlive(side),
                   let v = volumes.hardwareVolume(uid: uid), v < KyberController.lowHardwareVolume else { continue }
             low[side] = v
@@ -279,7 +510,7 @@ public final class KyberController {
             if left <= 1 { stopTest() } else { testSecondsLeft = left - 1; updateRoutingState() }
         }
         guard engine.isRunning else { return }
-        if testSecondsLeft == nil {
+        if testSecondsLeft == nil, sync == nil {
             if engine.captureLevelDb <= -119, probe.otherProcessIsPlaying() {
                 silentSeconds += 1
             } else {
@@ -300,11 +531,12 @@ public final class KyberController {
     }
 
     public func handleSleep() {
-        guard engine.isRunning || testSecondsLeft != nil else { return }
+        guard engine.isRunning || testSecondsLeft != nil || sync != nil else { return }
         stop(reason: .sleep)   // FR-23: after wake, selections stay and play must be pressed
     }
 
     public func shutdown() {
+        if sync != nil { endSync(apply: nil, failure: nil, endSession: false) }
         store.saveNow()
         engine.shutdown()
         log?.log("quit")
@@ -315,9 +547,13 @@ public final class KyberController {
         for d in outputs {
             lines.append("output: \(d.name) [\(d.uid)] \(d.isAlive ? "on" : "off") \(d.sampleRateLabel)")
         }
-        for side in Side.allCases {
+        for side in sides {
             let m = memory(for: side)
             lines.append("speaker \(side.letter): \(device(for: side)?.name ?? "none") vol \(Int((m?.volume ?? 0) * 100))% delay \(m?.delayMs ?? 0) ms\(m?.muted == true ? " muted" : "")")
+        }
+        if let s = lastSync {
+            let values = sides.map { "\($0.letter) \(Int((s.latencies[$0] ?? 0).rounded()))" }.joined(separator: ", ")
+            lines.append("last sync: \(s.method.rawValue), latencies \(values) ms")
         }
         lines.append("--- recent log ---")
         lines.append(contentsOf: log?.recentLines() ?? [])
@@ -368,7 +604,7 @@ public final class KyberController {
 
     private func applyToEngine() {
         var configs: [String: OutputConfig] = [:]
-        for side in Side.allCases {
+        for side in sides {
             guard let uid = settings.uid(for: side) else { continue }
             let m = settings.devices[uid] ?? DeviceMemory(lastKnownName: uid)
             configs[uid] = OutputConfig(volume: m.volume, muted: m.muted, delayMs: m.delayMs)
@@ -388,7 +624,7 @@ public final class KyberController {
     private func engineChanged() {
         let before = Dictionary(uniqueKeysWithValues: outputs.map { ($0.uid, $0.isAlive) })
         outputs = engine.outputDevices
-        for side in Side.allCases {
+        for side in sides {
             guard let d = device(for: side) else { continue }
             let was = before[d.uid] ?? false
             if was != d.isAlive { log?.log("\(d.name) \(d.isAlive ? "connected" : "disconnected")", level: d.isAlive ? .info : .warning) }
@@ -400,9 +636,9 @@ public final class KyberController {
     }
 
     private func outputReconnected(_ uid: String) {
-        guard engine.isRunning, let side = Side.allCases.first(where: { settings.uid(for: $0) == uid }) else { return }
+        guard engine.isRunning, let side = settings.side(of: uid) else { return }
         timingNotice.insert(side)   // FR-21
-        log?.log("\(device(for: side)?.name ?? uid) back, faded in; check timing")
+        log?.log("\(name(for: side)) back, faded in; check timing")
         updateRoutingState()
     }
 
@@ -419,18 +655,24 @@ public final class KyberController {
             fail(.captureFailed(failure))
             return
         }
-        let aliveA = isAlive(.a), aliveB = isAlive(.b)
-        if !aliveA && !aliveB {
-            stop(reason: .bothLost)   // FR-22
+        let chosen = sides.filter { settings.uid(for: $0) != nil }
+        let lost = chosen.filter { !isAlive($0) }
+        if !chosen.isEmpty, lost.count == chosen.count {
+            stop(reason: .allLost)   // FR-22
             return
         }
-        if !aliveA || !aliveB {
+        if !lost.isEmpty {
             if testSecondsLeft != nil { stopTest() }   // FR-18: interruptions end the test
+            if sync != nil {
+                endSync(apply: nil, failure: "\(name(for: lost[0])) dropped during sync")
+            }
             guard engine.isRunning else { return }
-            state = .degraded(lost: aliveA ? .b : .a)   // FR-20
+            state = .degraded(lost: lost)   // FR-20
             return
         }
-        if let left = testSecondsLeft {
+        if sync != nil {
+            state = .syncing
+        } else if let left = testSecondsLeft {
             state = .test(secondsLeft: left)
         } else {
             state = .playing

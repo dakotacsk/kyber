@@ -10,7 +10,7 @@ struct MenuBarLabel: View {
     var body: some View {
         let dot: NSColor?
         switch controller.state {
-        case .playing, .test: dot = NSColor(hex: 0x2FA866)
+        case .playing, .test, .syncing: dot = NSColor(hex: 0x2FA866)
         case .degraded: dot = NSColor(hex: 0xF2A23A)
         case .error: dot = NSColor(hex: 0xE5483A)
         default: dot = controller.timingNotice.isEmpty ? nil : NSColor(hex: 0xF2A23A)
@@ -32,7 +32,7 @@ struct MenuBarContent: View {
     var body: some View {
         let status = StatusText(controller: controller)
         Text(status.detail.isEmpty ? status.label : "\(status.label) · \(status.detail)")
-        ForEach(Side.allCases, id: \.self) { side in
+        ForEach(controller.sides, id: \.self) { side in
             Text("\(side.letter)  \(controller.device(for: side)?.name ?? controller.memory(for: side)?.lastKnownName ?? "no speaker")")
         }
         Divider()
@@ -41,6 +41,8 @@ struct MenuBarContent: View {
         Button(controller.muteAll ? "unmute all" : "mute all") { controller.setMuteAll(!controller.muteAll) }
         Button(controller.testSecondsLeft == nil ? "test" : "stop test") { controller.toggleTest() }
             .disabled(controller.testSecondsLeft == nil && !controller.canStart)
+        Button("sync…") { WindowOpener.open() }
+            .disabled(!controller.canSync)
         Divider()
         Button("open kyber.") { WindowOpener.open() }
         Button("copy diagnostics") {

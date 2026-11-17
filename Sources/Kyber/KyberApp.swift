@@ -9,7 +9,6 @@ struct KyberApp: App {
     var body: some Scene {
         Window("kyber.", id: "main") {
             MainWindowView(controller: appDelegate.controller)
-                .frame(width: 480)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .windowStyle(.hiddenTitleBar)
