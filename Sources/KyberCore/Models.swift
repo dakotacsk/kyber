@@ -21,16 +21,34 @@ public struct DeviceMemory: Codable, Equatable, Sendable {
     public var volume: Double = DeviceMemory.defaultVolume
     public var muted = false
     public var delayMs: Int = 0
+    /// The device's lag from its last sync, in ms, per method ("tap", "mic"). Tap lags include the
+    /// listener's reaction time and mic lags the microphone's own delay, so only lags measured the
+    /// same way can be compared.
+    public var lags: [String: Double] = [:]
 
     public init(lastKnownName: String) {
         self.lastKnownName = lastKnownName
     }
 
+    public func lag(_ method: SyncMethod) -> Double? { lags[method.rawValue] }
+
     public func sanitized() -> DeviceMemory {
         var m = self
         m.volume = min(max(volume.isFinite ? volume : DeviceMemory.defaultVolume, 0), 1)
         m.delayMs = min(max(delayMs, 0), DeviceMemory.maxDelayMs)
+        m.lags = lags.filter { SyncMethod(rawValue: $0.key) != nil && $0.value.isFinite && $0.value >= 0 && $0.value < 5000 }
         return m
+    }
+
+    private enum CodingKeys: String, CodingKey { case lastKnownName, volume, muted, delayMs, lags }
+
+    public init(from decoder: Decoder) throws {   // fields added later default when missing
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lastKnownName = try c.decode(String.self, forKey: .lastKnownName)
+        volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? DeviceMemory.defaultVolume
+        muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
+        delayMs = try c.decodeIfPresent(Int.self, forKey: .delayMs) ?? 0
+        lags = try c.decodeIfPresent([String: Double].self, forKey: .lags) ?? [:]
     }
 }
 

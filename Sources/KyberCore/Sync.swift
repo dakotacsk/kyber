@@ -28,6 +28,8 @@ public struct SyncResult: Equatable, Sendable {
     /// which is the same for every device and cancels out).
     public var latencies: [Side: Double]
     public var delays: [Side: Int]
+    /// True when the delays came from each device's saved lag instead of a sync just now.
+    public var fromSavedLags = false
 }
 
 /// Tap sync bookkeeping, free of timers and audio so it can be tested directly.
@@ -93,6 +95,13 @@ public struct TapSync: Sendable {
 }
 
 public enum KyberSync {
+    /// The method whose saved lags cover every device, preferring mic (it doesn't depend on the
+    /// listener). Nil when no single method covers them all.
+    public static func savedMethod(for memories: [DeviceMemory]) -> SyncMethod? {
+        guard !memories.isEmpty else { return nil }
+        return [SyncMethod.mic, .tap].first { method in memories.allSatisfy { $0.lag(method) != nil } }
+    }
+
     /// Delays that line every device up with the slowest one: the slowest gets 0 ms.
     public static func delays(latencies: [Side: Double]) -> [Side: Int] {
         guard let slowest = latencies.values.max() else { return [:] }

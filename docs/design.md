@@ -143,6 +143,12 @@ by the built-in microphone, and reports latency beyond each output's applied del
 delay is common to all outputs and cancels. Hearing aids and earbuds can't be heard by the Mac's mic, so
 they need tap sync.
 
+**Saved lags.** Each successful sync stores every device's measured lag in its `DeviceMemory.lags`
+under the method (`tap` or `mic`). Lags from different methods aren't comparable (reaction time vs.
+microphone delay), so when the slot contents change, `applySavedLags` looks for one method that covers
+every chosen device, preferring mic, and applies `slowest − own`. Bluetooth lag can drift 10–30 ms
+between connections, so these are a starting point; a sync refreshes them.
+
 Both mute the captured program while they run, and a sync started while stopped runs in a temporary
 session that ends with it. The app needs `NSMicrophoneUsageDescription` and the
 `com.apple.security.device.audio-input` entitlement (hardened runtime) for mic sync only.
@@ -174,6 +180,7 @@ struct DeviceMemory: Codable {
     var volume: Double = 0.25                   // 0...1
     var muted = false
     var delayMs: Int = 0                        // 0...1000
+    var lags: [String: Double] = [:]            // last measured lag per sync method, ms
 }
 ```
 

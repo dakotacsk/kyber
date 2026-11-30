@@ -195,11 +195,14 @@ struct ChannelStripView: View {
             HStack {
                 Text("delay").font(Brand.text(12, semibold: true)).foregroundStyle(Brand.muted)
                 Spacer()
-                if let method = controller.lastSync?.method {
-                    Text("synced · \(method.rawValue)")
+                if let sync = controller.lastSync {
+                    let lag = sync.latencies[side].map { "\(Int($0.rounded())) ms" } ?? "?"
+                    Text("\(sync.fromSavedLags ? "saved" : "synced") · \(sync.method.rawValue)")
                         .font(Brand.text(11, semibold: true))
                         .foregroundStyle(Brand.liveText)
-                        .help("set by \(method.rawValue) sync; editing the delay switches back to manual")
+                        .help(sync.fromSavedLags
+                              ? "from this device's saved \(sync.method.rawValue) lag (\(lag)); editing the delay switches back to manual"
+                              : "set by \(sync.method.rawValue) sync, lag \(lag); editing the delay switches back to manual")
                 }
             }
             HStack(spacing: 6) {
@@ -296,6 +299,11 @@ struct DevicePicker: View {
                 Button("none") { try? controller.assign(nil, to: side) }
             }
             Button("bluetooth settings…") { SystemLinks.open(SystemLinks.bluetooth) }
+            if let lags = controller.memory(for: side)?.lags, !lags.isEmpty {
+                Divider()
+                let summary = lags.keys.sorted().map { "\($0) \(Int((lags[$0] ?? 0).rounded())) ms" }.joined(separator: ", ")
+                Button("forget saved lag (\(summary))") { controller.forgetSavedLag(side) }
+            }
             if controller.settings.canRemoveSlot {
                 Divider()
                 Button("remove \(side.letter)") { controller.removeSpeaker(side) }

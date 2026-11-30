@@ -33,7 +33,7 @@ overrides the placeholder bundle ID `app.kyber.kyber`.
 ## Test
 
 ```bash
-swift run -c release kyber-selftest      # app logic: 33 tests, no XCTest needed
+swift run -c release kyber-selftest      # app logic: 36 tests, no XCTest needed
 ```
 
 The upstream engine tests in `Vendor/SyncForgeKit/Tests` use XCTest, which only ships with full Xcode.

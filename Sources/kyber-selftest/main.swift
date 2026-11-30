@@ -526,6 +526,45 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
         check(c.syncFailure == "mic: microphone access was denied.", "permission: \(c.syncFailure ?? "nil")")
     }
 
+    test("a sync saves each device's lag, and a new mix uses them") {
+        let (c, engine) = readyController()
+        engine.micResult = MicMeasurement(latencies: ["jbl": 210, "bose": 95])
+        c.startMicSync()
+        check(c.memory(for: .a)?.lag(.mic) == 210 && c.memory(for: .b)?.lag(.mic) == 95, "lags saved")
+        // mac has no saved lag yet: swapping it in leaves delays alone
+        try c.assign("mac", to: .b)
+        check(c.lastSync == nil && c.memory(for: .a)?.delayMs == 0, "no profile, no change")
+        // back to the measured pair: delays come from the saved lags, no sync needed
+        c.setDelay(0, side: .b)
+        try c.assign("bose", to: .b)
+        check(c.memory(for: .b)?.delayMs == 115, "b from saved lags: \(c.memory(for: .b)?.delayMs ?? -1)")
+        check(c.lastSync?.fromSavedLags == true && c.lastSync?.method == .mic, "marked saved · mic")
+        c.setDelay(120, side: .b)
+        check(c.lastSync == nil, "hand edit drops the mark")
+        check(c.memory(for: .b)?.lag(.mic) == 95, "but keeps the saved lag")
+        c.forgetSavedLag(.b)
+        check(c.memory(for: .b)?.lags.isEmpty == true, "forgotten")
+    }
+
+    test("saved lags only combine when one method covers every device") {
+        var tapOnly = DeviceMemory(lastKnownName: "a"); tapOnly.lags = ["tap": 400]
+        var micOnly = DeviceMemory(lastKnownName: "b"); micOnly.lags = ["mic": 90]
+        var both = DeviceMemory(lastKnownName: "c"); both.lags = ["tap": 350, "mic": 120]
+        check(KyberSync.savedMethod(for: [tapOnly, micOnly]) == nil, "tap vs mic don't mix")
+        check(KyberSync.savedMethod(for: [tapOnly, both]) == .tap, "shared tap")
+        check(KyberSync.savedMethod(for: [micOnly, both]) == .mic, "shared mic")
+        var both2 = both; both2.lags = ["tap": 300, "mic": 60]
+        check(KyberSync.savedMethod(for: [both, both2]) == .mic, "mic preferred when both")
+    }
+
+    test("device memory saved before lags still loads") {
+        let old = #"{"lastKnownName":"JBL","volume":0.5,"muted":false,"delayMs":40}"#
+        let m = try JSONDecoder().decode(DeviceMemory.self, from: Data(old.utf8))
+        check(m.delayMs == 40 && m.lags.isEmpty, "decoded with no lags")
+        var bad = m; bad.lags = ["tap": .nan, "mic": 80, "x": 3]
+        check(bad.sanitized().lags == ["mic": 80], "bad lags dropped")
+    }
+
     test("swapping a speaker keeps each device's own memory") {
         let (c, _) = readyController()
         c.setVolume(0.8, side: .b)

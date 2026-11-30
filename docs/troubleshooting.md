@@ -32,6 +32,13 @@ Tap sync tips: tap as soon as you hear each click, don't try to predict it, and 
 only the device being measured (its color and name are on the tap pad). "taps were uneven" means the
 taps were scattered; try again in a quieter spot.
 
+## Delays changed when I picked a device
+
+If every chosen device has a saved lag from an earlier sync, kyber. fills in the delays from those lags
+("saved · tap" or "saved · mic" on each strip). Bluetooth lag can shift a little between connections;
+if you hear an echo, sync again. To stop using a device's saved lag, choose "forget saved lag" in its
+picker.
+
 ## Mic sync can't hear a device
 
 The Mac's microphone only hears sound in the room. Hearing aids, implant processors and earbuds play

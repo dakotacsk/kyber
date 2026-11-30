@@ -99,6 +99,7 @@ near silent at any kyber. setting. See [troubleshooting](troubleshooting.md#a-sp
 | FR-32 | Tap sync fails a device with fewer than 5 counted taps or taps spread more than 60 ms (median absolute deviation), and then changes no delays. | must | "a: only 3 of 8 taps · try again". |
 | FR-33 | **Mic sync:** the Mac's built-in microphone measures a chirp from each speaker (SyncForge calibration). If any device isn't heard, no delays change. | must | "mic couldn't hear b · try tap". |
 | FR-34 | A sync sets delays so every device lines up with the slowest one (it gets 0 ms). Results over 1000 ms are clamped. | must | Latencies 150/280/40 ms give delays 130/0/240 ms. |
+| FR-36 | **Saved lags:** a successful sync saves each device's lag, per method. When the devices in the slots change and every one has a saved lag from the same method (mic preferred), kyber. sets the delays from them and marks each strip "saved · tap" or "saved · mic". Otherwise delays stay as they are. "forget saved lag" in a device's picker clears it. | must | Sync AirPods with a speaker once; later picking them together sets the delays without a sync. |
 | FR-35 | System audio is muted while a sync runs. A sync started while stopped ends stopped. A disconnect, sleep, stop or cancel ends it without changing delays. | must | Music doesn't play over the clicks. |
 
 The tap result includes the listener's reaction time, but it's the same for every device, so it cancels

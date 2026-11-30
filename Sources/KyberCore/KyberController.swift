@@ -124,6 +124,7 @@ public final class KyberController {
         timingNotice.remove(side)
         lastSync = nil
         log?.log("speaker \(side.letter) -> \(uid.flatMap { u in outputs.first { $0.uid == u }?.name } ?? "none")")
+        applySavedLags()
         persist()
         pushConfig()
         refreshHardwareVolumes()
@@ -146,6 +147,7 @@ public final class KyberController {
         // Per-side UI state follows the devices to their new letters.
         timingNotice = Set(timingNotice.compactMap { shifted($0, removing: side) })
         lastSync = nil
+        applySavedLags()
         persist()
         pushConfig(immediately: true)
         refreshHardwareVolumes()
@@ -409,7 +411,10 @@ public final class KyberController {
         engine.setProgramMuted(false)
         if let result {
             for (side, ms) in result.delays {
-                mutateMemory(side) { $0.delayMs = ms }
+                mutateMemory(side) {
+                    $0.delayMs = ms
+                    if let lag = result.latencies[side] { $0.lags[result.method.rawValue] = lag }
+                }
             }
             pushConfig(immediately: true)
             lastSync = result
@@ -421,6 +426,29 @@ public final class KyberController {
             log?.log("sync failed: \(failure)", level: .warning)
         }
         if endSession { endTemporarySession() }
+    }
+
+    /// When every slot holds a device with a saved lag from the same method, sets the delays from
+    /// those lags, so a new mix of devices lines up without a fresh sync. Otherwise leaves delays alone.
+    private func applySavedLags() {
+        guard sync == nil, sides.allSatisfy({ settings.uid(for: $0) != nil }) else { return }
+        let memories = sides.compactMap { memory(for: $0) }
+        guard memories.count == sides.count, let method = KyberSync.savedMethod(for: memories) else { return }
+        var latencies: [Side: Double] = [:]
+        for side in sides { latencies[side] = memory(for: side)?.lag(method) }
+        let delays = KyberSync.delays(latencies: latencies)
+        for (side, ms) in delays { mutateMemory(side) { $0.delayMs = ms } }
+        lastSync = SyncResult(method: method, latencies: latencies, delays: delays, fromSavedLags: true)
+        let summary = sides.map { "\($0.letter) \(delays[$0] ?? 0)" }.joined(separator: ", ")
+        log?.log("delays from saved \(method.rawValue) lags: \(summary) ms")
+    }
+
+    /// Drops a device's saved lags (both methods).
+    public func forgetSavedLag(_ side: Side) {
+        guard memory(for: side)?.lags.isEmpty == false else { return }
+        mutateMemory(side) { $0.lags = [:] }
+        if lastSync?.fromSavedLags == true { lastSync = nil }
+        log?.log("forgot saved lag for \(name(for: side))")
     }
 
     private func syncClickGain(_ side: Side) -> Float {
