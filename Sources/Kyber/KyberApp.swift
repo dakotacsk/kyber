@@ -44,6 +44,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// Opening kyber. again (Finder, Spotlight, `open`) while it runs brings the window back.
+    /// Without this, a closed window could only be reopened from the menu bar icon, which the
+    /// notch can hide when the menu bar is full.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        WindowOpener.open()
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         controller.shutdown()   // NFR-6: stop restores normal playback
     }
