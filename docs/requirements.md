@@ -52,7 +52,7 @@ one output is one speaker to kyber.
 
 | ID | Requirement | Priority | Acceptance |
 |---|---|---|---|
-| FR-30 | Two to four slots (a–d). "+ speaker" adds one; "remove" in a slot's picker drops it and later slots move up a letter. | must | Three chosen devices all play; removing b turns c into b. |
+| FR-30 | Two to four slots (a–d). "+ speaker" adds one; the × on a strip (shown with three or more) drops it and later slots move up a letter. | must | Three chosen devices all play; removing b turns c into b. |
 | FR-1 | List every connected audio output with its connection state and sample rate. | must | Picker matches macOS Sound settings within 2 s of a change. |
 | FR-2 | Assign one output to each slot. The same device can't be picked twice. | must | The device used by the other side shows its letter and can't be selected. |
 | FR-3 | Show a remembered but disconnected device as "off" and keep the selection. | must | Turning a speaker off doesn't clear its slot. |

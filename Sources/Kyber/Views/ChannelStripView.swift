@@ -61,6 +61,19 @@ struct ChannelStripView: View {
                 Text(lamp.label).font(Brand.text(12, semibold: true)).foregroundStyle(lamp.text)
             }
             .accessibilityElement(children: .combine)
+            if controller.settings.canRemoveSlot {
+                Button { controller.removeSpeaker(side) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Brand.muted)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Brand.sand))
+                }
+                .buttonStyle(.plain)
+                .disabled(controller.isSyncing)
+                .help("remove \(side.letter)")
+                .accessibilityLabel("remove speaker \(side.letter)")
+            }
         }
         .frame(height: 20)
     }
