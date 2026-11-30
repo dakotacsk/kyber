@@ -280,25 +280,27 @@ struct DevicePicker: View {
         let current = controller.settings.uid(for: side)
         Menu {
             ForEach(controller.outputs) { output in
+                let shown = controller.settings.devices[output.uid]?.nickname ?? output.name
                 if let other = controller.settings.side(of: output.uid), other != side {
-                    Button("\(output.name) · \(other.letter)") {}.disabled(true)
+                    Button("\(shown) · \(other.letter)") {}.disabled(true)
                 } else {
                     Button {
                         try? controller.assign(output.uid, to: side)
                     } label: {
-                        if output.uid == current { Label(output.name, systemImage: "checkmark") } else { Text(output.name) }
+                        if output.uid == current { Label(shown, systemImage: "checkmark") } else { Text(shown) }
                     }
                     .disabled(!output.isAlive)
                 }
             }
             if let current, !controller.outputs.contains(where: { $0.uid == current }) {
-                Button("\(controller.memory(for: side)?.lastKnownName ?? current) · off") {}.disabled(true)
+                Button("\(controller.memory(for: side)?.displayName ?? current) · off") {}.disabled(true)
             }
             Divider()
             if current != nil {
                 Button("none") { try? controller.assign(nil, to: side) }
             }
             Button("bluetooth settings…") { SystemLinks.open(SystemLinks.bluetooth) }
+            Button("devices…") { WindowOpener.open("devices") }
             if let lags = controller.memory(for: side)?.lags, !lags.isEmpty {
                 Divider()
                 let summary = lags.keys.sorted().map { "\($0) \(Int((lags[$0] ?? 0).rounded())) ms" }.joined(separator: ", ")
@@ -334,8 +336,7 @@ struct DevicePicker: View {
     }
 
     private var title: String {
-        if let d = controller.device(for: side) { return d.name }
-        if let m = controller.memory(for: side) { return m.lastKnownName }
+        if controller.settings.uid(for: side) != nil { return controller.name(for: side) }
         return "choose speaker"
     }
 }

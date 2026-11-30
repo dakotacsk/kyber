@@ -69,6 +69,7 @@ struct MainWindowView: View {
                 .accessibilityElement(children: .combine)
             }
             Spacer(minLength: 0)
+            SetupsMenu(controller: controller)
             TransportButton(controller: controller)
         }
         .frame(height: 76)

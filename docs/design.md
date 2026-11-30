@@ -174,6 +174,7 @@ struct KyberSettings: Codable {
     var slots: [String?] = [nil, nil]           // device UID per slot, a first, 2...4 entries
     var channelMode: ChannelChoice = .stereo    // .stereo | .mono
     var devices: [String: DeviceMemory] = [:]   // remembered per UID
+    var setups: [Setup] = []                    // named device combinations (FR-37)
 }
 struct DeviceMemory: Codable {
     var lastKnownName: String
@@ -181,8 +182,21 @@ struct DeviceMemory: Codable {
     var muted = false
     var delayMs: Int = 0                        // 0...1000
     var lags: [String: Double] = [:]            // last measured lag per sync method, ms
+    var nickname: String?                       // listener's name for it, shown instead (FR-38)
+}
+struct Setup: Codable, Identifiable {
+    var id: UUID
+    var name: String                            // unique, any case
+    var slots: [String]                         // device UIDs, a first, 2...4, all chosen
+    var channelMode: ChannelChoice
+    var devices: [String: SetupDevice]          // name, volume, muted, delayMs as saved
 }
 ```
+
+A setup keeps its own copy of each device's values, so forgetting a device or changing its levels later
+doesn't change the setup; applying it writes its values back into `devices`. Applying a setup doesn't
+use saved lags (FR-36): the setup's delays win. `setups` and `nickname` are optional in the JSON, so
+settings saved before them load unchanged and the schema stays 2.
 
 Mute all, test and sync state aren't saved. The log records start/stop with reason, sample rates, underruns,
 disconnects, reconnects, macOS volume changes and errors.

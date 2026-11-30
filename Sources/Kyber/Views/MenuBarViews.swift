@@ -43,8 +43,22 @@ struct MenuBarContent: View {
             .disabled(controller.testSecondsLeft == nil && !controller.canStart)
         Button("sync…") { WindowOpener.open() }
             .disabled(!controller.canSync)
+        if !controller.settings.setups.isEmpty {
+            Menu("setups") {
+                ForEach(controller.settings.setups) { setup in
+                    Button {
+                        controller.applySetup(setup.id)
+                    } label: {
+                        if setup.id == controller.currentSetup?.id { Label(setup.name, systemImage: "checkmark") }
+                        else { Text(setup.name) }
+                    }
+                }
+            }
+            .disabled(controller.isSyncing)
+        }
         Divider()
         Button("open kyber.") { WindowOpener.open() }
+        Button("devices…") { WindowOpener.open("devices") }
         Button("copy diagnostics") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(controller.diagnosticsText(), forType: .string)

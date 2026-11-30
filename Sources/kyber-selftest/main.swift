@@ -565,6 +565,123 @@ let mac = OutputDevice(uid: "mac", name: "MacBook Pro Speakers", isAlive: true, 
         check(bad.sanitized().lags == ["mic": 80], "bad lags dropped")
     }
 
+    test("FR-37 save a setup and apply it later, with its levels and delays") {
+        let (c, engine) = readyController()
+        c.setVolume(0.6, side: .a)
+        c.setDelay(120, side: .b)
+        c.setChannelMode(.mono)
+        let room = try c.saveSetup(named: "  living room ")
+        check(room.name == "living room" && room.slots == ["jbl", "bose"], "saved: \(room)")
+        check(c.currentSetup?.id == room.id && !c.differs(from: room), "current matches")
+        try c.assign("mac", to: .b)
+        c.setVolume(0.9, side: .a)
+        c.setChannelMode(.stereo)
+        check(c.currentSetup == nil, "no longer the setup")
+        c.applySetup(room.id)
+        check(c.settings.slots == ["jbl", "bose"], "slots back: \(c.settings.slots)")
+        check(c.memory(for: .a)?.volume == 0.6 && c.memory(for: .b)?.delayMs == 120, "values back")
+        check(c.settings.channelMode == .mono && engine.mono, "mode back")
+        check(engine.applied["bose"]?.delayMs == 120 && engine.applied["mac"] == nil, "engine follows")
+        check(c.currentSetup?.id == room.id, "current again")
+        c.setDelay(130, side: .b)
+        check(c.currentSetup?.id == room.id && c.differs(from: room), "edited, same devices")
+        try c.updateSetup(room.id)
+        check(c.settings.setups[0].devices["bose"]?.delayMs == 130 && !c.differs(from: c.settings.setups[0]), "updated")
+    }
+
+    test("FR-37 setups need a name and every slot; names are unique") {
+        let engine = FakeEngine(devices: [jbl, bose, mac])
+        let (c, _, _) = makeController(engine)
+        try c.assign("jbl", to: .a)
+        do { try c.saveSetup(named: "desk"); check(false, "expected incomplete") }
+        catch { check(error as? SetupError == .incomplete, "incomplete") }
+        try c.assign("bose", to: .b)
+        do { try c.saveSetup(named: "   "); check(false, "expected noName") }
+        catch { check(error as? SetupError == .noName, "noName") }
+        let desk = try c.saveSetup(named: "desk")
+        try c.assign("mac", to: .b)
+        let again = try c.saveSetup(named: "Desk")
+        check(c.settings.setups.count == 1 && again.id == desk.id && again.slots == ["jbl", "mac"], "same name replaces")
+        let tv = try c.saveSetup(named: "tv")
+        do { try c.renameSetup(tv.id, to: "DESK"); check(false, "expected nameTaken") }
+        catch { check(error as? SetupError == .nameTaken, "nameTaken") }
+        try c.renameSetup(tv.id, to: "tv + aids")
+        c.moveSetup(tv.id, by: -1)
+        check(c.settings.setups.map(\.name) == ["tv + aids", "Desk"], "renamed and moved: \(c.settings.setups.map(\.name))")
+        c.deleteSetup(desk.id)
+        check(c.settings.setups.map(\.name) == ["tv + aids"], "deleted")
+    }
+
+    test("FR-37 applying a setup with a device away shows it off, and plays on the rest") {
+        let (c, engine) = readyController()
+        c.addSpeaker()
+        try c.assign("mac", to: .c)
+        let three = try c.saveSetup(named: "three")
+        c.removeSpeaker(.c)
+        try c.start()
+        engine.setAlive("mac", false)
+        c.applySetup(three.id)
+        check(c.sides == [.a, .b, .c] && c.settings.uid(for: .c) == "mac", "c back in its slot")
+        check(c.state == .degraded(lost: [.c]), "plays on a and b: \(c.state)")
+        c.schedule = { _, _ in }
+        engine.setAlive("mac", true)
+        c.startTapSync()
+        let before = c.settings.slots
+        c.applySetup(three.id)
+        check(c.isSyncing && c.settings.slots == before, "ignored during a sync")
+    }
+
+    test("FR-38 device profiles: list, rename, forget lags, forget device") {
+        let (c, _) = readyController()
+        try c.assign("mac", to: .b)   // bose is remembered but not in a slot
+        let desk = try c.saveSetup(named: "desk")
+        let profiles = c.deviceProfiles
+        check(profiles.map(\.uid) == ["jbl", "mac", "bose"], "slots first, then the rest: \(profiles.map(\.uid))")
+        check(profiles[0].side == .a && profiles[0].setups == ["desk"] && profiles[2].side == nil, "slot and setups")
+        c.renameDevice("jbl", to: " kitchen ")
+        check(c.name(for: .a) == "kitchen" && c.memory(for: .a)?.nickname == "kitchen", "nickname shown")
+        check(c.deviceProfiles[0].systemName == "JBL Flip 6", "system name kept")
+        c.renameDevice("jbl", to: "")
+        check(c.name(for: .a) == "JBL Flip 6", "empty clears the nickname")
+        do { try c.forgetDevice("jbl"); check(false, "expected in use") }
+        catch { check(error as? SetupError == .deviceInUse(.a), "in use as a") }
+        try c.forgetDevice("bose")
+        check(c.settings.devices["bose"] == nil && c.deviceProfiles.count == 2, "bose forgotten")
+        c.applySetup(desk.id)
+        check(c.settings.devices["mac"] != nil, "setup still applies")
+    }
+
+    test("FR-38 forgetting a device's lags by uid") {
+        let (c, engine) = readyController()
+        engine.micResult = MicMeasurement(latencies: ["jbl": 210, "bose": 95])
+        c.startMicSync()
+        check(c.memory(for: .a)?.lag(.mic) == 210, "lag saved")
+        c.forgetLags("jbl")
+        check(c.memory(for: .a)?.lags.isEmpty == true && c.memory(for: .b)?.lag(.mic) == 95, "only jbl forgotten")
+    }
+
+    test("setups and nicknames survive saving, and old settings load without them") {
+        let engine = FakeEngine(devices: [jbl, bose])
+        let suite = UUID().uuidString
+        let (c, store, _) = makeController(engine, suite: suite)
+        try c.assign("jbl", to: .a)
+        try c.assign("bose", to: .b)
+        c.renameDevice("bose", to: "porch")
+        let porch = try c.saveSetup(named: "porch")
+        store.saveNow()
+        let (c2, _, _) = makeController(FakeEngine(devices: [jbl, bose]), suite: suite)
+        check(c2.settings.setups == [porch], "setup restored")
+        check(c2.name(for: .b) == "porch", "nickname restored")
+        let old = #"{"schemaVersion":2,"slots":["jbl","bose"],"channelMode":"stereo","devices":{"jbl":{"lastKnownName":"JBL"}}}"#
+        let s = try JSONDecoder().decode(KyberSettings.self, from: Data(old.utf8)).sanitized()
+        check(s.setups.isEmpty && s.devices["jbl"]?.nickname == nil, "older file loads")
+        var bad = KyberSettings()
+        bad.setups = [Setup(name: "x", slots: ["a"], channelMode: .stereo, devices: [:]),
+                      Setup(name: "ok", slots: ["a", "b"], channelMode: .stereo, devices: [:]),
+                      Setup(name: "OK", slots: ["c", "d"], channelMode: .stereo, devices: [:])]
+        check(bad.sanitized().setups.map(\.name) == ["ok"], "bad and duplicate setups dropped")
+    }
+
     test("swapping a speaker keeps each device's own memory") {
         let (c, _) = readyController()
         c.setVolume(0.8, side: .b)

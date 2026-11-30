@@ -25,6 +25,8 @@ public struct DeviceMemory: Codable, Equatable, Sendable {
     /// listener's reaction time and mic lags the microphone's own delay, so only lags measured the
     /// same way can be compared.
     public var lags: [String: Double] = [:]
+    /// A name the listener gave the device ("kitchen"), shown instead of its system name.
+    public var nickname: String?
 
     public init(lastKnownName: String) {
         self.lastKnownName = lastKnownName
@@ -37,10 +39,20 @@ public struct DeviceMemory: Codable, Equatable, Sendable {
         m.volume = min(max(volume.isFinite ? volume : DeviceMemory.defaultVolume, 0), 1)
         m.delayMs = min(max(delayMs, 0), DeviceMemory.maxDelayMs)
         m.lags = lags.filter { SyncMethod(rawValue: $0.key) != nil && $0.value.isFinite && $0.value >= 0 && $0.value < 5000 }
+        m.nickname = DeviceMemory.cleanName(nickname)
         return m
     }
 
-    private enum CodingKeys: String, CodingKey { case lastKnownName, volume, muted, delayMs, lags }
+    /// The name to show: the nickname when there is one.
+    public var displayName: String { nickname ?? lastKnownName }
+
+    /// Trimmed, at most 40 characters, nil when empty.
+    public static func cleanName(_ name: String?) -> String? {
+        guard let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(40))
+    }
+
+    private enum CodingKeys: String, CodingKey { case lastKnownName, volume, muted, delayMs, lags, nickname }
 
     public init(from decoder: Decoder) throws {   // fields added later default when missing
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -49,6 +61,7 @@ public struct DeviceMemory: Codable, Equatable, Sendable {
         muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
         delayMs = try c.decodeIfPresent(Int.self, forKey: .delayMs) ?? 0
         lags = try c.decodeIfPresent([String: Double].self, forKey: .lags) ?? [:]
+        nickname = try c.decodeIfPresent(String.self, forKey: .nickname)
     }
 }
 
@@ -63,6 +76,8 @@ public struct KyberSettings: Codable, Equatable, Sendable {
     public var slots: [String?] = [nil, nil]
     public var channelMode: ChannelChoice = .stereo
     public var devices: [String: DeviceMemory] = [:]
+    /// Named device combinations the listener saved (FR-37).
+    public var setups: [Setup] = []
 
     public init() {}
 
@@ -95,11 +110,13 @@ public struct KyberSettings: Codable, Equatable, Sendable {
             return uid
         }
         while s.slots.count < KyberSettings.minSlots { s.slots.append(nil) }
+        var names = Set<String>()
+        s.setups = setups.compactMap { $0.sanitized() }.filter { names.insert($0.name.lowercased()).inserted }
         return s
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, slots, outputA, outputB, channelMode, devices
+        case schemaVersion, slots, outputA, outputB, channelMode, devices, setups
     }
 
     public init(from decoder: Decoder) throws {
@@ -113,6 +130,7 @@ public struct KyberSettings: Codable, Equatable, Sendable {
         }
         channelMode = try c.decodeIfPresent(ChannelChoice.self, forKey: .channelMode) ?? .stereo
         devices = try c.decodeIfPresent([String: DeviceMemory].self, forKey: .devices) ?? [:]
+        setups = try c.decodeIfPresent([Setup].self, forKey: .setups) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -121,6 +139,7 @@ public struct KyberSettings: Codable, Equatable, Sendable {
         try c.encode(slots, forKey: .slots)
         try c.encode(channelMode, forKey: .channelMode)
         try c.encode(devices, forKey: .devices)
+        try c.encode(setups, forKey: .setups)
     }
 }
 
