@@ -8,8 +8,9 @@ swift run -c release kyber-selftest
 
 Runs the controller against a fake engine, process probe and volume control. Covers the two-output rule,
 volume taper, delay clamping and rate limiting, mute, mono, test sound, disconnect and reconnect, sleep,
-permission detection, saved settings, the macOS volume raise, 2–4 slots and settings migration, and tap
-and mic sync driven step by step with a fake clock. `scripts/build-app.sh` runs it on every build.
+permission detection, saved settings, the macOS volume raise, 2–4 slots and settings migration, tap
+and mic sync driven step by step with a fake clock, saved lags, and setups and device profiles (save,
+apply, rename, forget, and loading settings saved before them). `scripts/build-app.sh` runs it on every build.
 
 XCTest needs full Xcode, so the upstream engine tests in `Vendor/SyncForgeKit/Tests` only run there.
 
@@ -47,6 +48,9 @@ Run each with two speakers playing music. Record pass or fail and what the log s
 | Stop | Audio back on the default output within 1 s. |
 | Quit from the menu bar | Same as stop. |
 | `kill -9` while playing | Normal playback returns. |
+| Save two setups, switch between them while playing | Strips, levels and delays follow; audio keeps playing on devices in both. |
+| Apply a setup whose speaker is off | That slot shows off; the others play. |
+| Rename a device, then open its picker and a setup | The nickname shows everywhere. |
 
 ## Soak
 

@@ -94,7 +94,7 @@ public final class KyberController {
     public func isAlive(_ side: Side) -> Bool { device(for: side)?.isAlive == true }
 
     public func name(for side: Side) -> String {
-        device(for: side)?.name ?? memory(for: side)?.lastKnownName ?? "speaker \(side.letter)"
+        memory(for: side)?.nickname ?? device(for: side)?.name ?? memory(for: side)?.lastKnownName ?? "speaker \(side.letter)"
     }
 
     /// Why play is disabled, or nil when every slot is ready (FR-5).
@@ -527,6 +527,161 @@ public final class KyberController {
             low[side] = v
         }
         if low != lowHardwareVolume { lowHardwareVolume = low }
+    }
+
+    // MARK: - Setups (FR-37)
+
+    /// The saved setup with exactly the current devices, in the same slots, if any.
+    public var currentSetup: Setup? {
+        let slots = settings.slots
+        guard slots.allSatisfy({ $0 != nil }) else { return nil }
+        return settings.setups.first { $0.slots == slots.compactMap { $0 } }
+    }
+
+    /// Whether the current levels, delays or mode differ from `setup`'s saved ones.
+    public func differs(from setup: Setup) -> Bool {
+        guard setup.slots == settings.slots.compactMap({ $0 }) else { return true }
+        if setup.channelMode != settings.channelMode { return true }
+        return setup.slots.contains { uid in
+            guard let saved = setup.devices[uid], let m = settings.devices[uid] else { return true }
+            return abs(saved.volume - m.volume) > 0.0001 || saved.muted != m.muted || saved.delayMs != m.delayMs
+        }
+    }
+
+    /// Saves the current devices, levels, delays and mode under `name`. A setup with the same name
+    /// (any case) is replaced.
+    @discardableResult
+    public func saveSetup(named name: String) throws -> Setup {
+        guard let clean = DeviceMemory.cleanName(name) else { throw SetupError.noName }
+        guard settings.slots.allSatisfy({ $0 != nil }) else { throw SetupError.incomplete }
+        let existing = settings.setups.firstIndex { $0.name.lowercased() == clean.lowercased() }
+        let setup = snapshot(id: existing.map { settings.setups[$0].id } ?? UUID(), name: clean)
+        if let existing { settings.setups[existing] = setup } else { settings.setups.append(setup) }
+        log?.log("saved setup \(clean): \(setup.slots.count) devices")
+        persist()
+        return setup
+    }
+
+    /// Replaces a setup's devices and values with the current ones, keeping its name.
+    public func updateSetup(_ id: UUID) throws {
+        guard let i = settings.setups.firstIndex(where: { $0.id == id }) else { return }
+        guard settings.slots.allSatisfy({ $0 != nil }) else { throw SetupError.incomplete }
+        settings.setups[i] = snapshot(id: id, name: settings.setups[i].name)
+        log?.log("updated setup \(settings.setups[i].name)")
+        persist()
+    }
+
+    /// Puts a setup's devices in the slots and restores their levels, delays and mode. Works while
+    /// playing; a device that isn't connected shows as off. Not during a sync.
+    public func applySetup(_ id: UUID) {
+        guard sync == nil, let setup = settings.setups.first(where: { $0.id == id }) else { return }
+        if testSecondsLeft != nil { stopTest() }
+        settings.slots = setup.slots.map { Optional($0) }
+        settings.channelMode = setup.channelMode
+        for uid in setup.slots {
+            let saved = setup.devices[uid] ?? SetupDevice(name: uid)
+            var m = settings.devices[uid] ?? DeviceMemory(lastKnownName: outputs.first { $0.uid == uid }?.name ?? saved.name)
+            m.volume = saved.volume
+            m.muted = saved.muted
+            m.delayMs = saved.delayMs
+            settings.devices[uid] = m
+        }
+        timingNotice = []
+        lastSync = nil
+        log?.log("applied setup \(setup.name)")
+        persist()
+        pushConfig(immediately: true)
+        refreshHardwareVolumes()
+        updateRoutingState()
+    }
+
+    public func renameSetup(_ id: UUID, to name: String) throws {
+        guard let i = settings.setups.firstIndex(where: { $0.id == id }) else { return }
+        guard let clean = DeviceMemory.cleanName(name) else { throw SetupError.noName }
+        if settings.setups.contains(where: { $0.id != id && $0.name.lowercased() == clean.lowercased() }) {
+            throw SetupError.nameTaken
+        }
+        settings.setups[i].name = clean
+        persist()
+    }
+
+    public func deleteSetup(_ id: UUID) {
+        guard let i = settings.setups.firstIndex(where: { $0.id == id }) else { return }
+        log?.log("deleted setup \(settings.setups[i].name)")
+        settings.setups.remove(at: i)
+        persist()
+    }
+
+    /// Moves a setup up or down the list.
+    public func moveSetup(_ id: UUID, by offset: Int) {
+        guard let i = settings.setups.firstIndex(where: { $0.id == id }) else { return }
+        let j = min(max(i + offset, 0), settings.setups.count - 1)
+        guard i != j else { return }
+        settings.setups.swapAt(i, j)
+        persist()
+    }
+
+    /// What a setup's device is called now: its nickname or system name, else the name it was saved with.
+    public func deviceName(_ uid: String, in setup: Setup? = nil) -> String {
+        settings.devices[uid]?.nickname ?? outputs.first { $0.uid == uid }?.name
+            ?? settings.devices[uid]?.lastKnownName ?? setup?.devices[uid]?.name ?? uid
+    }
+
+    private func snapshot(id: UUID, name: String) -> Setup {
+        let slots = settings.slots.compactMap { $0 }
+        var devices: [String: SetupDevice] = [:]
+        for uid in slots {
+            let m = settings.devices[uid] ?? DeviceMemory(lastKnownName: uid)
+            devices[uid] = SetupDevice(name: outputs.first { $0.uid == uid }?.name ?? m.lastKnownName,
+                                       volume: m.volume, muted: m.muted, delayMs: m.delayMs)
+        }
+        return Setup(id: id, name: name, slots: slots, channelMode: settings.channelMode, devices: devices)
+    }
+
+    // MARK: - Device profiles (FR-38)
+
+    /// Every device kyber. remembers: in a slot first, then connected, then by name.
+    public var deviceProfiles: [DeviceProfile] {
+        settings.devices.map { uid, memory in
+            let output = outputs.first { $0.uid == uid }
+            return DeviceProfile(uid: uid, memory: memory, systemName: output?.name ?? memory.lastKnownName,
+                                 isConnected: output?.isAlive == true, side: settings.side(of: uid),
+                                 setups: settings.setups.filter { $0.slots.contains(uid) }.map(\.name))
+        }
+        .sorted { a, b in
+            if (a.side != nil) != (b.side != nil) { return a.side != nil }
+            if let x = a.side, let y = b.side { return x < y }
+            if a.isConnected != b.isConnected { return a.isConnected }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
+    /// Gives a device a name of its own; empty clears it.
+    public func renameDevice(_ uid: String, to nickname: String) {
+        guard settings.devices[uid] != nil else { return }
+        let clean = DeviceMemory.cleanName(nickname)
+        guard settings.devices[uid]?.nickname != clean else { return }
+        settings.devices[uid]?.nickname = clean
+        log?.log("device \(settings.devices[uid]?.lastKnownName ?? uid) named \(clean ?? "(system name)")")
+        persist()
+    }
+
+    /// Drops a device's saved lags, by UID.
+    public func forgetLags(_ uid: String) {
+        guard settings.devices[uid]?.lags.isEmpty == false else { return }
+        settings.devices[uid]?.lags = [:]
+        if lastSync?.fromSavedLags == true, settings.side(of: uid) != nil { lastSync = nil }
+        log?.log("forgot saved lag for \(settings.devices[uid]?.displayName ?? uid)")
+        persist()
+    }
+
+    /// Forgets everything kyber. remembers about a device. Not while it's in a slot. Setups that use
+    /// it keep their own copy and bring it back when applied.
+    public func forgetDevice(_ uid: String) throws {
+        if let side = settings.side(of: uid) { throw SetupError.deviceInUse(side) }
+        guard let m = settings.devices.removeValue(forKey: uid) else { return }
+        log?.log("forgot device \(m.displayName)")
+        persist()
     }
 
     // MARK: - Lifecycle

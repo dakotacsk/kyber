@@ -2,7 +2,8 @@
 
 A menu-bar Mac app that plays your system audio on two to four Bluetooth devices at once, with separate
 volume, mute and delay for each, and a sync that sets the delays by microphone (speakers) or by tapping
-(hearing aids and anything else). Built on the [SyncForge](https://github.com/alexandrustefan/syncforge)
+(hearing aids and anything else). Named setups switch between device combinations, and a devices window
+manages every speaker kyber. remembers. Built on the [SyncForge](https://github.com/alexandrustefan/syncforge)
 audio engine (MIT), vendored in `Vendor/SyncForgeKit`.
 
 ## Docs
@@ -60,3 +61,4 @@ Hardware tests (engine baseline, failure matrix, soak) are in [docs/testing.md](
 ## Debug
 
 `KYBER_SNAPSHOT=/tmp/kyber.png build/kyber.app/Contents/MacOS/Kyber` writes a PNG of the window after 3 s.
+Add `KYBER_SNAPSHOT_WINDOW=devices` to capture the devices window instead.

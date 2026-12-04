@@ -126,6 +126,13 @@ out of the differences. With 8 taps the error is typically 10–15 ms.
 | FR-28 | Keep a bounded local log and offer "copy diagnostics". | should | Log stays under 1 MB. The copy includes devices and recent events. |
 | FR-29 | Link to the Mac's volume keys. | could | Deferred. Open question. |
 
+### Setups and devices
+
+| ID | Requirement | Priority | Acceptance |
+|---|---|---|---|
+| FR-37 | **Setups:** save the current devices (in slot order), channel mode and each device's volume, mute and delay under a name ("living room", "tv + hearing aids"). Applying one puts those devices back in the slots with those values, while stopped or playing. A device that's away shows as off. Saving under an existing name (any case) replaces that setup. Setups can be renamed, updated from the current state, reordered and deleted. Not during a sync. | should | Save two setups, switch between them from the header or the menu bar, and the strips match each time. |
+| FR-38 | **Devices:** a devices window lists every remembered device (in a slot first, then connected, then by name) with its status, volume, delay, saved lags and the setups that use it. A device can get a nickname shown everywhere instead of its system name, have its saved lags cleared, or be forgotten when it isn't in a slot. | should | Rename a speaker "kitchen" and the strip, picker and setups say "kitchen". |
+
 ## Non-functional requirements
 
 | ID | Area | Requirement | How we check |
@@ -158,6 +165,10 @@ The window is 480 pt wide, has no Dock icon and opens from the menu bar. Closing
 | After sleep | Mac woke from sleep. | FR-23 |
 | Menu bar | Always. | FR-12, 19, 28 |
 | Sync | Tap or mic sync running. | FR-31–35 |
+| Devices | "devices…" from the menu bar, the setups menu or a picker. | FR-37, 38 |
+
+The header has a setups menu next to play. It shows the current setup's name ("· edited" once its
+values change) or "setups", and lists every setup plus "save current…" and "devices…".
 
 The window is 480 pt wide with two slots and widens by one strip (218 pt + 12 pt gap) per extra slot.
 A sync covers the strips with a panel: a big tap pad in the device's color with progress dots, or a

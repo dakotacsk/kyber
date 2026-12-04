@@ -14,6 +14,12 @@ struct KyberApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
 
+        Window("kyber. devices", id: "devices") {
+            DevicesView(controller: appDelegate.controller)
+        }
+        .defaultSize(width: 480, height: 720)
+        .windowResizability(.contentMinSize)
+
         MenuBarExtra {
             MenuBarContent(controller: appDelegate.controller)
         } label: {
@@ -71,23 +77,26 @@ enum WindowOpener {
         DispatchQueue.main.async { open() }
     }
 
-    static func open() {
+    static func open(_ id: String = "main") {
         NSApp.activate(ignoringOtherApps: true)
-        openAction?(id: "main")   // creates the window or brings the existing one forward
-        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.contains("main") == true }) {
+        openAction?(id: id)   // creates the window or brings the existing one forward
+        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.contains(id) == true }) {
             window.makeKeyAndOrderFront(nil)
         }
     }
 }
 
 /// Development aid: `KYBER_SNAPSHOT=/path/to.png` writes a PNG of the main window a few seconds
-/// after launch. Uses the app's own view cache, so it needs no Screen Recording permission.
+/// after launch (`KYBER_SNAPSHOT_WINDOW=devices` for the devices window). Uses the app's own view
+/// cache, so it needs no Screen Recording permission.
 @MainActor
 enum DebugSnapshot {
     static func scheduleIfRequested() {
         guard let path = ProcessInfo.processInfo.environment["KYBER_SNAPSHOT"], !path.isEmpty else { return }
+        let id = ProcessInfo.processInfo.environment["KYBER_SNAPSHOT_WINDOW"] ?? "main"
+        if id != "main" { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { WindowOpener.open(id) } }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-            guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.contains("main") == true }),
+            guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.contains(id) == true }),
                   let view = window.contentView?.superview ?? window.contentView,
                   let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
             view.cacheDisplay(in: view.bounds, to: rep)
